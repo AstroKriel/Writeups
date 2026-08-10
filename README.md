@@ -30,5 +30,3 @@ date_updated: <YYYY-MM-DD>
 draft: <bool>
 ---
 ```
-
-`draft: true` keeps a piece unpublished, so syncing incomplete work between machines does not publish it.
