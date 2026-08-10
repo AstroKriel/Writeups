@@ -32,9 +32,7 @@ The leading `1` in `(1 + v_coefficient)` is never stored, so the coefficient is 
 | `std::float64_t` | 64 | 11 | 52 | 2.2e-16 | 2e-308 to 2e308 |
 | `std::float128_t` | 128 | 15 | 112 | 1.9e-34 | 3e-4932 to 1e4932 |
 
-These fixed-width names arrived in C++23; `std::float32_t` and `std::float64_t` are the `float` and `double` that everything else in the codebase is written in terms of.
-
-> **Note:** `long double` is left out on purpose. Its precision is unpredictable, varying between compilers and platforms, and moreover hardware dependent, with no equivalent on GPU. Neither property suits numerical work.
+> **Note:** the C++23 precision types are recent names in the standard library for formats that IEEE 754 defined in 1985. The older built-in keywords `float` and `double` are still available, and (in practice) store the same formats as `std::float32_t` and `std::float64_t`, respectively.
 
 Finite precision bites in two distinct ways. First, only a finite set of values can be represented exactly, while the dynamics being solved is continuous, so almost every value encountered has to be rounded to its nearest representation. A value with no finite binary expansion is therefore already slightly wrong before any arithmetic is evaluated. This is not the focus of this article, though. Rounding a value to its nearest representation happens once, when the value is stored, and does not depend on what is done with it afterwards. The second bite does.
 
