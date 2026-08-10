@@ -1,20 +1,26 @@
 # Writeups
 
-Short, self-contained writeups on isolated technical topics.
+Short, self-contained writeups.
+
+---
+
+## Writeups
+
+None published yet.
 
 ---
 
 ## Layout
 
-One folder per writeup, named as the slug it publishes under. Each folder holds the piece as `index.md` alongside the assets it references, so a writeup stays portable if the rendering layer changes.
+One folder per writeup topic. Each folder holds the writeup alongside the assets it references, so a writeup stays portable:
 
 ```text
-<slug>/
-├── index.md  # the writeup: frontmatter, then prose
-└── figures/  # images referenced by index.md
+<topic>/
+├── README.md  # the writeup
+└── figures/   # images referenced by README.md
 ```
 
-Every `index.md` opens with frontmatter:
+Every `README.md` opens with the frontmatter:
 
 ```yaml
 ---
@@ -25,14 +31,4 @@ draft: <bool>
 ---
 ```
 
-`date_updated` records the last substantive revision, not every typo fix.
-
-Slugs carry no date prefix and drafts carry no separate directory: a piece is unpublished while `draft: true` and published when that flips. Without this, promoting a draft moves the file, and a moved file is a broken URL for anyone who linked to it. The flag is what keeps an unfinished piece unpublished when it gets pushed mid-session to sync between machines.
-
-This repo holds markdown only. Rendering belongs to a separate site repo that reads this one, which keeps the writeups readable on their own and independent of whichever static site generator is in use.
-
----
-
-## Writeups
-
-None published yet.
+`draft: true` keeps a piece unpublished, so syncing incomplete work between machines does not publish it.
