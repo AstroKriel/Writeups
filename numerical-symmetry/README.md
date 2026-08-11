@@ -48,14 +48,14 @@ which is at most `2^-n_coefficient`, regardless of their magnitudes.
 
 With this, it is important to realise that rounding not only affects how values are stored, but also the result of evaluating expressions, since intermediate values also need to be represented with the same finite precision. When an operation produces a value that cannot be represented exactly, it rounds to the nearest representation.
 
-It then follows that an operation acting on a value that produces a change smaller than the rounding threshold, `delta(value) / 2`, will leave the value unchanged. This is why numerical addition is not associative. Consider, for example, `std::float64_t` precision with `a = 1.0` and `b = c = 3/8 * delta(1.0) = 3 * 2^-55`, where `delta(1.0) = 2^-52`:
+It then follows that an operation acting on a value that produces a change smaller than the rounding threshold, `delta(value) / 2`, will leave the value unchanged. This is why numerical addition is not associative. Consider, for example, `std::float64_t` precision with `a = 1.0` and `b = 3/8 * delta(1.0) = 3 * 2^-55`, where `delta(1.0) = 2^-52`:
 
 ```text
-(a + b) + c  ->  1.0
-a + (b + c)  ->  1.0000000000000002
+(a + b) + b  ->  1.0
+a + (b + b)  ->  1.0000000000000002
 ```
 
-Even though both orderings combine the same three exactly representable values, they yield different results. This is because shifting `a` by `3/8 * delta(1.0)` falls short of the rounding threshold, so the result rounds back down to `1.0`. Combining the two small terms together first gives `b + c = 3/4 * delta(1.0)`, which exceeds the rounding threshold, so the result reaches the next representable value:
+Even though both orderings combine the same exactly representable values, they yield different results. This is because shifting `a` by `3/8 * delta(1.0)` falls short of the rounding threshold, so the result rounds back down to `1.0`. Combining the two small terms together first gives `b + b = 3/4 * delta(1.0)`, which exceeds the rounding threshold, so the result reaches the next representable value:
 
 ```text
 1.0           rounding threshold            1.0000000000000002
@@ -65,7 +65,7 @@ Even though both orderings combine the same three exactly representable values, 
          rounds down              rounds up
 ```
 
-The two expressions for summing `a`, `b`, and `c` land on opposite sides of the rounding threshold, and therefore yield results that differ by one bit.
+The two expressions for summing `a` and `b` land on opposite sides of the rounding threshold, and therefore yield results that differ by one bit.
 
 Two patterns in particular are prone to this. The first is any sum of three or more terms, since the order in which they are written decides which pairs meet first, and that is the shape of every weighted combination in the solver:
 
