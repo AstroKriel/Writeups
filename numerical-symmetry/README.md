@@ -5,7 +5,7 @@ date_updated: 2026-08-10
 draft: true
 ---
 
-Quokka is an astrophysical simulation code that targets flows spanning a wide range of scales and regimes, where schemes must remain accurate enough to resolve low-Mach, instability-driven dynamics, but equally robust against strong shocks. Stability relies on the intentional, targeted introduction of numerical dissipation, which is the same mechanism that erodes accuracy. While implementing the MHD module into Quokka, I found that symmetric test problems did not stay symmetric. The departure started small, in some cases no more than the last bit of a floating-point number, and wherever the flow developed sharp enough gradients the very instabilities the scheme was built to resolve amplified it, carrying it from the grid scale up to the scales where the dynamics itself lives. This article documents how I tracked down the sources of asymmetry in the solver, and what diagnostic workflow proved productive.
+Quokka is an astrophysical simulation code that targets flows spanning a wide range of scales and regimes, where schemes must remain accurate enough to resolve low-Mach, instability-driven dynamics, but equally robust against strong shocks. Stability relies on the intentional and targeted introduction of numerical dissipation, which is, however, the same mechanism that erodes accuracy. While implementing the MHD module into Quokka, I found that symmetric test problems did not stay symmetric, with numerical departures starting small, in some cases no more than the last bit of a floating-point number, seeded by expressions whose evaluation order rounds symmetric inputs to different values. Wherever the flow then developed sharp enough gradients, small differences at the grid scale were amplified by the very instabilities the scheme was built to resolve, until they were large enough to affect the flow. This article documents how I tracked down and fixed these sources of asymmetry, and what diagnostic workflow proved productive.
 
 ## Algebraic patterns that introduce bit-level differences
 
@@ -21,7 +21,9 @@ this representation requires
 n_bits = n_sign + n_coefficient + n_exponent
 ```
 
-bits of storage. `v_sign` is binary, so `n_sign = 1`; `v_coefficient` is a value in `[0, 1)`, and `v_exponent` is a signed integer, with `n_coefficient` and `n_exponent` set by the precision type (see the table below). Note that the gap to the next exactly representable value is `2^(v_exponent - n_coefficient)`, with the gap remaining constant for values with the same `v_exponent`, but not from one `v_exponent` to the next. The relative difference between neighbours is
+bits of storage; `v_sign` is binary, so `n_sign = 1`, `v_coefficient` is a value in `[0, 1)`, and `v_exponent` is a signed integer, with `n_coefficient` and `n_exponent` set by the precision type (see the table below).
+
+The gap between exactly representable values is `2^(v_exponent - n_coefficient)`, with the gap remaining constant for values with the same `v_exponent`, but not from one `v_exponent` to the next. The relative difference between neighbours is
 
 ```text
 neighbour_difference / abs(value) = 2^-n_coefficient / (1 + v_coefficient)
