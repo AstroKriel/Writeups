@@ -23,7 +23,7 @@ n_bits = n_sign + n_coefficient + n_exponent
 
 bits of storage; `v_sign` is binary, so `n_sign = 1`, `v_coefficient` is a value in `[0, 1)`, and `v_exponent` is a signed integer, with `n_coefficient` and `n_exponent` set by the precision type (see the table below).
 
-The gap between exactly representable values is `2^(v_exponent - n_coefficient)`, with the gap remaining constant for values with the same `v_exponent`, but not from one `v_exponent` to the next. The relative difference between neighbours is
+The gap to the next exactly representable value is `2^(v_exponent - n_coefficient)`, which remains constant for values with the same `v_exponent`, but not between different `v_exponent`. The relative difference between neighbours is
 
 ```text
 neighbour_difference / abs(value) = 2^-n_coefficient / (1 + v_coefficient)
