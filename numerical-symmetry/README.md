@@ -9,28 +9,32 @@ Quokka is an astrophysical simulation code that targets flows spanning a wide ra
 
 ## Algebraic patterns that introduce bit-level differences
 
-When evaluating algebraic expressions on a computer, it is important to remember that the values being operated on are stored with finite precision, so associativity and distributivity are not guaranteed the way they are on paper. To see why, consider the bit budget allocated to representing a value, divided between the sign, the exponent (order of magnitude), and the coefficient (the significant digits):
+When evaluating algebraic expressions on a computer, it is important to remember that the values being operated on are stored with finite precision, so associativity and distributivity are not guaranteed the way they are on paper. To see why, consider the bit precision budget allocated to representing a value, split between storing its sign, coefficient (the significant digits), and exponent (order of magnitude):
 
 ```text
 value = (-1)^v_sign * (1 + v_coefficient) * 2^v_exponent
 ```
 
-which costs
+this representation requires
 
 ```text
-n_bits = n_sign + n_exponent + n_coefficient
+n_bits = n_sign + n_coefficient + n_exponent
 ```
 
-bits of storage, each one a physical circuit element on the machine rather than an abstraction, which is why precision is paid for in memory, bandwidth and (read and write) time. Moreover, `v_sign` only has two states, so `n_sign = 1` (irrespective of precision type); `v_exponent` is an integer that may be negative, and the bits given to it set the range of magnitudes a precision type can reach. The coefficient, `v_coefficient`, is a fraction below one, and the bits given to it set how finely values within that range can be resolved. Both `n_exponent` and `n_coefficient` are fixed by the precision type.
+bits of storage. `v_sign` is binary, so `n_sign = 1`; `v_coefficient` is a value in `[0, 1)`, and `v_exponent` is a signed integer, with `n_coefficient` and `n_exponent` set by the precision type (see the table below). Note that the gap to the next exactly representable value is `2^(v_exponent - n_coefficient)`, with the gap remaining constant for values with the same `v_exponent`, but not from one `v_exponent` to the next. The relative difference between neighbours is
 
-The leading `1` in `(1 + v_coefficient)` is never stored, so the coefficient is worth one more significant bit than it writes down. And since that number of bits does not change with the exponent, a value is always resolved to the same number of significant digits: the spacing between neighbouring values is not fixed, but scales with the value, sitting at roughly `2^-n_coefficient` of it.
+```text
+neighbour_difference / abs(value) = 2^-n_coefficient / (1 + v_coefficient)
+```
 
-| Precision type | `n_bits` | `n_exponent` | `n_coefficient` | Relative difference between exactly representable values | `abs(value)` range |
+which is at most `2^-n_coefficient`, regardless of their magnitudes.
+
+| Precision type | `n_bits` | `n_coefficient` | `n_exponent` | Largest relative difference between representable values | `abs(value)` range |
 |---|---|---|---|---|---|
-| `std::float16_t` | 16 | 5 | 10 | 9.8e-4 | 6e-5 to 7e4 |
-| `std::float32_t` | 32 | 8 | 23 | 1.2e-7 | 1e-38 to 3e38 |
-| `std::float64_t` | 64 | 11 | 52 | 2.2e-16 | 2e-308 to 2e308 |
-| `std::float128_t` | 128 | 15 | 112 | 1.9e-34 | 3e-4932 to 1e4932 |
+| `std::float16_t` | 16 | 10 | 5 | 9.8e-4 | 6e-5 to 7e4 |
+| `std::float32_t` | 32 | 23 | 8 | 1.2e-7 | 1e-38 to 3e38 |
+| `std::float64_t` | 64 | 52 | 11 | 2.2e-16 | 2e-308 to 2e308 |
+| `std::float128_t` | 128 | 112 | 15 | 1.9e-34 | 3e-4932 to 1e4932 |
 
 > **Note:** the C++23 precision types are recent names in the standard library for formats that IEEE 754 defined in 1985. The older built-in keywords `float` and `double` are still available, and (in practice) store the same formats as `std::float32_t` and `std::float64_t`, respectively.
 
