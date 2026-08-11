@@ -23,10 +23,16 @@ n_bits = n_sign + n_coefficient + n_exponent
 
 bits of storage; `v_sign` is binary, so `n_sign = 1`, `v_coefficient` is a value in `[0, 1)`, and `v_exponent` is a signed integer, with `n_coefficient` and `n_exponent` set by the precision type (see the table below).
 
-The gap to the next exactly representable value is `2^(v_exponent - n_coefficient)`, which remains constant for values with the same `v_exponent`, but not between different `v_exponent`. The relative difference between neighbours is
+The gap to the next exactly representable value is
 
 ```text
-neighbour_difference / abs(value) = 2^-n_coefficient / (1 + v_coefficient)
+delta(value) = 2^(v_exponent - n_coefficient)
+```
+
+which remains constant for values with the same `v_exponent`, but not between different `v_exponent`. The relative difference between neighbours is
+
+```text
+delta(value) / abs(value) = 2^-n_coefficient / (1 + v_coefficient)
 ```
 
 which is at most `2^-n_coefficient`, regardless of their magnitudes.
@@ -40,22 +46,65 @@ which is at most `2^-n_coefficient`, regardless of their magnitudes.
 
 > **Note:** the C++23 precision types are recent names in the standard library for formats that IEEE 754 defined in 1985. The older built-in keywords `float` and `double` are still available, and (in practice) store the same formats as `std::float32_t` and `std::float64_t`, respectively.
 
-Finite precision bites in two distinct ways. First, only a finite set of values can be represented exactly, while the dynamics being solved is continuous, so almost every value encountered has to be rounded to its nearest representation. A value with no finite binary expansion is therefore already slightly wrong before any arithmetic is evaluated. This is not the focus of this article, though. Rounding a value to its nearest representation happens once, when the value is stored, and does not depend on what is done with it afterwards. The second bite does.
+With this, it is important to realise that rounding not only affects how values are stored, but also the result of evaluating expressions, since intermediate values also need to be represented with the same finite precision. When an operation produces a value that cannot be represented exactly, it rounds to the nearest representation.
 
-Addition is not associative. A term added to a much larger one is rounded away entirely once it falls below half the local spacing, since the sum has no bits left in which to record it, and that threshold is a ratio rather than a size. In double precision, with `a = 1.0` and `b = c = 1e-16`:
+It then follows that an operation acting on a value that produces a change smaller than the rounding threshold, `delta(value) / 2`, will leave the value unchanged. This is why numerical addition is not associative. Consider, for example, `std::float64_t` precision with `a = 1.0` and `b = c = 3/8 * delta(1.0) = 3 * 2^-55`, where `delta(1.0) = 2^-52`:
 
 ```text
 (a + b) + c  ->  1.0
 a + (b + c)  ->  1.0000000000000002
 ```
 
-On its own each small term sits below the threshold and disappears; added to each other first, the two clear it and survive.
+Even though both orderings combine the same three exactly representable values, they yield different results. This is because shifting `a` by `3/8 * delta(1.0)` falls short of the rounding threshold, so the result rounds back down to `1.0`. Combining the two small terms together first gives `b + c = 3/4 * delta(1.0)`, which exceeds the rounding threshold, so the result reaches the next representable value:
 
-The example uses an extreme ratio so the difference shows up in a printed decimal, but nothing depends on the terms vanishing outright. At ordinary ratios the two orderings still disagree, by a single bit rather than by the whole term, and a single bit is all this article is about.
+```text
+1.0           rounding threshold            1.0000000000000002
+ |---------------------*---------------------|
+                  ^               ^
+ 1.0 + 3/8 delta(1.0)             1.0 + 3/4 delta(1.0)
+         rounds down              rounds up
+```
 
-Two patterns in the solver rested on identities of this kind: a sum of terms evaluated in a fixed order, which is what every stencil operation is, and a quantity computed from one of two places that are equal on paper. Neither is a mistake, and in exact arithmetic neither would matter. They matter here because a cell and the cell it maps onto under the problem's symmetry compute the same quantity from terms whose roles have been exchanged, so what sits on the left for one sits on the right for the other. A fixed order makes the two cells sum in opposite sequence, a fixed choice makes them pick different representatives, and either way they disagree in the last bit.
+The two expressions for summing `a`, `b`, and `c` land on opposite sides of the rounding threshold, and therefore yield results that differ by one bit.
 
-The repair is the same in both cases: arrange the computation so that the quantities the symmetry exchanges meet each other first, either by grouping mirror partners within the sum, or by averaging the two expressions instead of choosing one. Neither version is more accurate than the other, which is why no convergence test could have caught this; what is recovered is agreement between two calculations that should have produced identical bits.
+Two patterns in particular are prone to this. The first is any sum of three or more terms, since the order in which they are written decides which pairs meet first, and that is the shape of every weighted combination in the solver:
+
+```text
+y = w_0 * x_0 + w_1 * x_1 + w_2 * x_2
+```
+
+The second is a quantity that could be computed in more than one way, where the forms agree in exact arithmetic but not in the last bit. All three of these compute the midpoint of `a` and `b`:
+
+```text
+(a + b) / 2
+a + (b - a) / 2
+b + (a - b) / 2
+```
+
+The last two are the same expression with `a` and `b` exchanged. They can disagree because `e = b - a` is itself rounded before being halved, and that error is then added to `a` in one and subtracted from `b` in the other, so the two approach the midpoint from opposite sides. The first is immune, since `a + b` and `b + a` are exactly equal in IEEE arithmetic.
+
+To see this, take `a = 1` and `b = 1e16`, far enough apart that `b - a` needs more significant digits than `std::float64_t` can hold:
+
+```text
+b - a            =  9999999999999999  ->  rounds to 10000000000000000
+true midpoint    =  5000000000000000.5
+
+(a + b) / 2      ->  5000000000000000
+a + (b - a) / 2  ->  5000000000000001
+b + (a - b) / 2  ->  5000000000000000
+```
+
+The rounding overshoots by exactly `1`, so half of that error is added in one form and subtracted in the other, placing the two on the representable values immediately either side of the true midpoint:
+
+```text
+5000000000000000       5000000000000000.5       5000000000000001
+        |                       |                       |
+ b + (a - b) / 2          true midpoint          a + (b - a) / 2
+```
+
+Neither of the last two is a careless choice, though. `(a + b) / 2` overflows when the sum exceeds the largest representable value, even where the midpoint itself is perfectly ordinary. Numerical safety and symmetry can therefore pull in different directions.
+
+Neither pattern is a mistake, and in exact arithmetic neither would matter. They matter here because something in the solver produces two computations that ought to agree: a location and the one that a 180 degree rotation about the domain centre maps it onto compute the same quantity from terms whose roles have been exchanged. A fixed order then makes the two sum in opposite sequence, and a fixed choice makes them start from opposite sides. Finding and fixing the places where this happens is what the rest of this article is about.
 
 ---
 
