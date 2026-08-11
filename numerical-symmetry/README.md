@@ -104,122 +104,27 @@ The expressions for `value[x]` and `value[-x]` now differ only by the order of t
 
 ---
 
-## The measurement that did not work
+## Finding the regimes where symmetry breaks
 
-The first instinct was to measure the asymmetry of the final state across the solver's interchangeable schemes, so I ran twelve simulations at production resolution on A100s: six combinations of the electromotive-force machinery, each with and without a candidate fix, all the way to the end of the run. The fix improved two combinations, made three worse, and left one unchanged.
+### Where the problem first appeared
 
-I built a mechanism out of that table. The averaging routines assume the four corner values arrive in a particular geometric order, so if one of the compute schemes filled those slots differently, the fix would be pairing the wrong values, and the scheme-dependent outcomes would follow. The prediction matched four of the six cases. To confirm it, I printed the raw corner values at a mirror-symmetric pair of edges, and all three schemes produced bit-for-bit identical values with the mirror relation holding exactly. The mechanism did not exist and the agreement had been coincidence.
+Perfect symmetry in a turbulent, non-linear flow is quite an artificial scenario, but nevertheless one we are free to explore numerically. The Orszag-Tang vortex is exactly such a scenario, where an initially smooth vortex, threaded by a magnetic field, is evolved into interacting shocks and current sheets that remain symmetric under point reflection. This test is widely used to exercise every part of an MHD solver, since parts of the flow become reconnection-dominated while others remain smooth.
 
-The reason is in the test problem. A fully developed Orszag-Tang vortex is chaotic, so a difference of one part in 10^16 at the first step reaches the percent level by the end. The final residual therefore records which trajectory a run fell onto, not how large the perturbation was that pushed it there. Rankings built from those numbers are unfalsifiable: a smaller seed can produce a larger final residual, and nothing in the data distinguishes the two.
+The symmetry did not hold. The departures appeared in the outer part of the vortex, where the gradients are steepest and the turbulent structure densest, and only at high resolution: on a coarser grid the scheme's numerical dissipation damps a round-off-level difference before it can grow, while refining the grid reduces that dissipation and leaves round-off untouched. That is where the problem announced itself, though not where it had to be found; once the question became whether the residual was exactly zero rather than whether it was small, the same defect turned up on a grid small enough to run on a laptop.
 
----
+Smaller versions of the same problem were not a substitute. The asymmetry still formed, but at coarser resolutions it stayed far below anything that could affect the flow, and even at full resolution it only became significant late in the run. A test that has to run at production scale, to completion, before it says anything useful is not one you can iterate on.
 
-## The parity map
 
-Every instrument that followed compared a quantity against its mirror image, so all of them depended on knowing what each quantity becomes under the rotation, and that turned out to be the easiest thing to get wrong.
+### Bisecting by physics module
 
-Density and energy are even. In-plane momenta and field components are odd, so their residual is a sum rather than a difference. Cell-centred quantities flip about `N-1-i`, but face-centred and edge-centred ones live on the nodes and flip about `N-i` instead, an off-by-one that silently corrupts every comparison it touches. The two sides of an interface exchange roles, so a left state must be compared against the mirror cell's right state. The four corner values around an edge swap diagonally.
+Switching a subsystem off halves the search for free. The next test was a problem with the magnetic field set to zero, so the update followed the pure hydrodynamic path, and the symmetry held exactly.
 
-I got the staggered index flip wrong early on and spent time chasing a reported asymmetry in code that was correct. After that the parity map was derived on paper before any new quantity was instrumented.
+I ran this test with the lowest-order reconstruction, so the high-order path never executed, and the problem's symmetry was a diagonal transpose, which exchanges the sweep directions while leaving the order of terms within each sweep intact. A summation order that breaks under point reflection survives that transpose untouched, so the defect could not have appeared even had the reconstruction been running. What would have found it, cheaply and much earlier, is a pure hydrodynamic problem carrying point-reflection symmetry, run at high order.
 
----
+4. A smooth flow, run across the available schemes. The simpler schemes held exactly while one of the higher-order ones did not, narrowing the search to what that scheme does differently.
 
-## Climbing towards the source
+5. A sharp, symmetric feature advanced by a single step. Put the solver directly into the failing regime and gave a yes or no answer.
 
-The starting point was an offline script over the saved snapshots, computing the per-field residual through the existing loader. Run on a reduced configuration, one rank, one box, lowest-order reconstruction, forward Euler, it established the first real fact: after a single step the hydrodynamic fields were still exactly symmetric while the magnetic components were not, which put the seed in the magnetic update rather than anywhere in the hydrodynamics. It could go no further, because the only quantities it can see are the ones written to disk.
+## Bisecting the solver
 
-Next was bisection by runtime knob, swapping schemes, reconstruction order, resolution and box count from the configuration file with no recompile. This produced the resolution ladder, which showed the residual sitting at the floor through 512 cells and running away at 1024, and the order sweep, which implicated the parabolic reconstruction and exonerated the limiter on top of it. Then the knobs stopped discriminating: two structurally unrelated compute schemes returned the same asymmetry to twelve significant figures, which meant the cause lived in code shared by both, and no combination of runtime settings could resolve it further.
-
-That forced instrumentation into the source. The first version printed intermediate values at a mirror-symmetric pair of cells, gated behind a runtime flag so the build could be reused, with the domain forced into a single box so that both cells were owned by the same rank and each print fired exactly once per substep. This is what refuted the corner-ordering hypothesis, and it is also what localised the original structural bug: the inputs to the averaging were exactly symmetric, the output was not, and the wave speeds gathered inside it were about five percent asymmetric. Its limitation is obvious in hindsight, which is that it requires knowing which cell to look at.
-
-To answer that, the residual moved into the timestep hook and ran over the whole field every step, reporting both the magnitude and the location of the worst cell. Getting the location out of a GPU reduction meant encoding the cell indices into a single comparable scalar so the reduction could carry them alongside the value. That found a sharp onset partway through the run, at a cluster of cells that turned out to sit on a genuine reconnection site, which was useful and also a warning: the place where a seed is amplified fastest is not the place where it originates.
-
-Finding the operation rather than the cell meant dumping every input and intermediate at every interface and pairing mirrored ones offline. For the intermediate star states this worked, because their mirror relation is a clean swap of the two interface sides. For assembled fluxes it did not. Those are combined across a branch-selected region, the mirror relation between them is subtle enough that I reconstructed it incorrectly, and the tool reported differences that were artefacts of my own pairing rather than of the code. A diagnostic that returns wrong answers confidently is worse than one that returns nothing.
-
-The replacement was the instrument that finished the job: the parity check, already trusted from the field-level version, run in situ on the conserved state after each sub-stage of the update. Nothing had to be paired by hand, the flux divergence was handled by the solver rather than by me, and it pinned the remaining seed to the energy component of a single function, with the state entering that function exactly symmetric and the state leaving it not.
-
----
-
-## The specimen
-
-Alongside the instruments there was the question of what to run them on, and the answer was a purpose-built problem: a sharp, exactly symmetric current sheet at 64 cells across, one rank, lowest-order reconstruction, one step. Because the check asks whether a single operation is mirror-covariant, and not how large an effect it produces, the answer does not depend on resolution. A laptop settles in under a second what the cluster had been failing to answer with three weeks of GPU time.
-
-The first version of that problem manufactured a bug. It had zero velocity in the direction being tested, which set the contact wave speed to exactly zero at every interface, which left the Riemann solver's region selector sitting precisely on its tie-break across the entire domain. The tie is genuinely not mirror-covariant, so the bench reported a seed everywhere, and I spent a day treating a real but measure-zero edge case as the dominant bug. Adding a shear that is odd under the rotation, which leaves the initial condition symmetric while making that speed nonzero, dropped the residual to exactly zero and closed the item. A problem simple enough to be exactly symmetric is also simple enough to sit on degenerate branches that no real flow visits.
-
----
-
-## The three seeds
-
-What all of this found was three seeds, each worth one unit in the last place, and each the same mistake wearing different clothes.
-
-The first is in the high-order reconstruction, where the moments from the left, centre and right stencils are combined in written order:
-
-```cpp
-const double q_x = wL * sL_x + wC * sC_x + wR * sR_x;
-```
-
-Under the rotation the left and right stencils exchange roles, so the mirror cell evaluates the same three products in the opposite order and rounds differently. Pairing the two mirror partners before adding the centre makes both cells round identically:
-
-```cpp
-const double q_x = (wL * sL_x + wR * sR_x) + wC * sC_x;
-```
-
-The same treatment applies to the weight normalisation and to the individual stencil moments, which had to be rewritten centre-outwards so that the left stencil's term order is the exact mirror of the right one's.
-
-The second is in the field averaging, where the four corner values around an edge are summed left to right:
-
-```cpp
-(emf_LB - emf_LT + emf_RB - emf_RT)
-```
-
-The rotation maps the lower-left corner onto the upper-right and the lower-right onto the upper-left, so the partners here are diagonal, and summing along rows pairs values that are not partners at all. Grouping the diagonals fixes it:
-
-```cpp
-((emf_LB - emf_RT) + (emf_RB - emf_LT))
-```
-
-The third is different in kind. In the Riemann solver, the shared velocity-field dot product at the double-star state is mathematically identical on both sides of the interface, and was computed from the left side alone:
-
-```cpp
-tmp = spds[2] * bx + (u_dstar_L.my * u_dstar_L.by + u_dstar_L.mz * u_dstar_L.bz) / u_dstar_L.rho;
-```
-
-A face and its mirror swap left for right, so each inherits a different side's rounding, and the difference propagates into the energy flux. Since the two evaluations are exact partners, averaging them is symmetric by construction:
-
-```cpp
-tmp = spds[2] * bx + 0.5 * ((u_dstar_L.my * u_dstar_L.by + u_dstar_L.mz * u_dstar_L.bz) / u_dstar_L.rho +
-			    (u_dstar_R.my * u_dstar_R.by + u_dstar_R.mz * u_dstar_R.bz) / u_dstar_R.rho);
-```
-
-None of the three changes the mathematical result, and each shifts the computed result by up to one bit, which is the entire point.
-
-The evidence behind them is not equally strong, and it is worth saying so. Two were caught red-handed, with a measured mismatch on a named expression. The reconstruction fix was isolated to a function by elimination rather than to a term by dump-and-pair, and its sub-changes were applied and verified together, so I cannot claim each one is independently load-bearing.
-
-With all three in, the residual is exactly zero on the bench for every scheme combination at production order, sustained over tens of steps. At production resolution, across the full matrix of eighteen scheme and order combinations run to the end, the rotation residual is exactly zero as well. The convergence and shock-tube tests pass unchanged.
-
----
-
-## What shipped
-
-The fixes are about thirty lines across three files. Everything built to find them was thrown away: the current-sheet bench was not a physics test and would have needed maintaining, and the in-situ checkers were scaffolding wired through the update loop.
-
-What did survive is the check itself, promoted into a regression test that runs at the end of the Orszag-Tang problem. It gathers each field onto one rank, so it works under any domain decomposition and on GPU builds, walks every cell pair once, and asserts exact equality or exact negation according to that field's parity. The index mapping that cost me a day early on is three lines of it:
-
-```cpp
-// map a single-axis index under 180-degree rotation about the domain centre; generalised for both
-// cell-centred (range [0, n-1] -> n-1-i) and face/nodal (range [0, n] -> n-i) axes.
-AMREX_FORCE_INLINE auto rot180Index(int i, int n, bool is_nodal) -> int { return is_nodal ? (n - i) : (n - 1 - i); }
-```
-
-The comparison is a bare inequality against the partner value, with no tolerance anywhere:
-
-```cpp
-const amrex::Real expected = (parity == Rot180Parity::Even) ? val : -val;
-if (val_rot != expected) {
-	++num_diffs;
-}
-```
-
-A future change that reintroduces an unpaired sum in reconstruction, averaging or the Riemann solver now fails with the offending cell pair printed at full precision, rather than silently seeding an asymmetry that only becomes visible three weeks and several thousand GPU hours later. I checked it in both directions before merging: clean against the fixes, and reliably aborting when I temporarily reverted one of them.
-
-The three fixes and the regression test merged as PR #1997.
+## What I fixed
