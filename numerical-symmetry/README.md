@@ -48,11 +48,7 @@ which is at most `2^-n_coefficient`, regardless of their magnitudes.
 
 With this, it is important to realise that rounding not only affects how values are stored, but also the result of evaluating expressions, since intermediate values also need to be represented with the same finite precision. When an operation produces a value that cannot be represented exactly, it rounds to the nearest representation.
 
-It then follows that an operation acting on a value that produces a change smaller than the rounding threshold, `delta(value) / 2`, will leave the value unchanged.
-
-### The order of a operation
-
-Numerical addition is not associative, and to see why, consider `std::float64_t` precision with `a = 1.0`, so that `delta(a) = 2^-52`, and `b = 3/8 * delta(a) = 3 * 2^-55`:
+It then follows that an operation acting on a value that produces a change smaller than the rounding threshold, `delta(value) / 2`, will leave the value unchanged. Numerical addition is therefore not associative, and to see why, consider `std::float64_t` precision with `a = 1.0`, so that `delta(a) = 2^-52`, and `b = 3/8 * delta(a) = 3 * 2^-55`:
 
 ```text
 (a + b) + b  ->  1.0
@@ -71,40 +67,7 @@ a = 1.0        rounding threshold           1.0000000000000002
 
 The two expressions for summing `a` and `b` land on opposite sides of the rounding threshold, and therefore yield results that differ by one bit.
 
-### The choice of expression
-
-The second is a quantity that could be computed in more than one way, where the forms agree in exact arithmetic but not in the last bit. All three of these compute the midpoint of `a` and `b`:
-
-```text
-(a + b) / 2
-a + (b - a) / 2
-b + (a - b) / 2
-```
-
-The last two are the same expression with `a` and `b` exchanged. They can disagree because `e = b - a` is itself rounded before being halved, and that error is then added to `a` in one and subtracted from `b` in the other, so the two approach the midpoint from opposite sides. The first is immune, since `a + b` and `b + a` are exactly equal in IEEE arithmetic.
-
-To see this, take `a = 1` and `b = 1e16`, far enough apart that `b - a` needs more significant digits than `std::float64_t` can hold:
-
-```text
-b - a            =  9999999999999999  ->  rounds to 10000000000000000
-true midpoint    =  5000000000000000.5
-
-(a + b) / 2      ->  5000000000000000
-a + (b - a) / 2  ->  5000000000000001
-b + (a - b) / 2  ->  5000000000000000
-```
-
-The rounding overshoots by exactly `1`, so half of that error is added in one form and subtracted in the other, placing the two on the representable values immediately either side of the true midpoint:
-
-```text
-5000000000000000       5000000000000000.5       5000000000000001
-        |                       |                       |
- b + (a - b) / 2          true midpoint          a + (b - a) / 2
-```
-
-Neither of the last two is a careless choice, though. `(a + b) / 2` overflows when the sum exceeds the largest representable value, even where the midpoint itself is perfectly ordinary. Numerical safety and symmetry can therefore pull in different directions.
-
-Neither pattern is a mistake, and in exact arithmetic neither would matter. They matter here because something in the solver produces two computations that ought to agree: a location and the one that a 180 degree rotation about the domain centre maps it onto compute the same quantity from terms whose roles have been exchanged. A fixed order then makes the two sum in opposite sequence, and a fixed choice makes them start from opposite sides. Finding and fixing the places where this happens is what the rest of this article is about.
+This is not a mistake, and in exact arithmetic it would not matter. It matters here because something in the solver produces two computations that ought to agree: a location and the one that a 180 degree rotation about the domain centre maps it onto compute the same quantity from terms whose roles have been exchanged, so a fixed order makes the two sum in opposite sequence. Finding and fixing the places where this happens is what the rest of this article is about.
 
 ---
 
