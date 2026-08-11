@@ -77,9 +77,9 @@ The two expressions for summing `a` and `b` land on opposite sides of the roundi
 
 ### Requirement for point-reflection symmetry
 
-The test problem that led to this hunt was the Orszag-Tang vortex, whose flow is set up to be symmetric under the point reflection `(x, y) -> (-x, -y)`. On a domain with `x, y` in `[-L/2, L/2]`, the dynamics in one corner should therefore be an exact reflection of the dynamics in the opposite corner. And I found that it almost was, but not everywhere.
+The test problem that led to this hunt was the Orszag-Tang vortex, whose flow is set up to be symmetric under the point reflection `(x, y) -> (-x, -y)`. On a domain with `x, y` in `[-L/2, L/2]`, the dynamics in one corner should be an exact reflection of the dynamics in the opposite corner, and while I found that this was true for most of the domain, it was not true for all of it.
 
-What the symmetry demands of the arithmetic follows from how each point is updated. Writing `dx` for the cell spacing, a point at `x` is updated from the values at `x-dx`, `x`, and `x+dx`:
+To see what point reflection symmetry requires, consider a `value` computed from `y` evaluated at `x-dx`, `x`, and `x+dx`:
 
 ```text
            x-dx         x          x+dx
@@ -87,21 +87,20 @@ What the symmetry demands of the arithmetic follows from how each point is updat
                x-dx/2       x+dx/2
 ```
 
-A solution with this symmetry satisfies `y[x] = y[-x]` everywhere, so `y[-x-dx] = y[x+dx]` and `y[-x+dx] = y[x-dx]`, which means the point at `-x` is updated from the same three values with the outer pair exchanged:
+where `dx` is the cell width, so cell centres sit at integer multiples of `dx`, and cell interfaces sit between them. Each term in the calculation carries a weight `w` that the scheme is free to choose dynamically:
 
 ```text
-at x     :  (y[x-dx] + y[x]) + y[x+dx]
-at -x    :  (y[x+dx] + y[x]) + y[x-dx]
+value[x] = w[x-dx] * y[x-dx] + w[x] * y[x] + w[x+dx] * y[x+dx]
 ```
 
-These are the two orderings from the example above, so they can disagree in the last bit. They agree bit for bit only when the terms the symmetry exchanges meet each other first:
+A symmetric solution requires `y[x] = y[-x]` everywhere, so `y[-(x+dx)] = y[x+dx]` and `y[-(x-dx)] = y[x-dx]`, and the weights mirror in the same way. Since the order of operation matters, any grouping that favours one side can yield results at the two mirrored points that differ in the last bit. This is avoided by pairing the two terms that the point reflection swaps:
 
 ```text
-at x     :  (y[x-dx] + y[x+dx]) + y[x]
-at -x    :  (y[x+dx] + y[x-dx]) + y[x]
+value[ x] = (w[x-dx] * y[x-dx] + w[x+dx] * y[x+dx]) + w[x] * y[x]
+value[-x] = (w[x+dx] * y[x+dx] + w[x-dx] * y[x-dx]) + w[x] * y[x]
 ```
 
-since the two then differ by a single commutation, which is exact. That is what the symmetry requires of every expression in the solver, and the rest of this article is an account of finding the places where it was not met.
+The expressions for `value[x]` and `value[-x]` now differ only by the order of the two terms in the round brackets; while associativity and distributivity are not guaranteed under finite-precision rounding, commutativity is. So this grouping is what point-reflection symmetry requires of every expression in the solver, and the rest of this article documents how I found the places where it was not satisfied.
 
 ---
 
