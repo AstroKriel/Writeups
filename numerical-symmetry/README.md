@@ -11,6 +11,8 @@ This is what I encountered: symmetric test problems did not stay symmetric. The 
 
 ## Algebraic patterns that introduce bit-level differences
 
+### Representable values and rounding
+
 When evaluating algebraic expressions on a computer, it is important to remember that the values being operated on are stored with finite precision, so associativity and distributivity are not guaranteed the way they are on paper. To see why, consider the bit precision budget allocated to representing a value, split between storing its sign, coefficient (the significant digits), and exponent (order of magnitude):
 
 ```text
@@ -28,18 +30,18 @@ bits of storage; `v_sign` is binary, so `n_sign = 1`, `v_coefficient` is a value
 The gap to the next exactly representable value is
 
 ```text
-delta(value) = 2^(v_exponent - n_coefficient)
+delta[value] = 2^(v_exponent - n_coefficient)
 ```
 
 which remains constant for values with the same `v_exponent`, but not between different `v_exponent`. The relative difference between neighbours is
 
 ```text
-delta(value) / abs(value) = 2^-n_coefficient / (1 + v_coefficient)
+delta[value] / abs[value] = 2^-n_coefficient / (1 + v_coefficient)
 ```
 
 which is at most `2^-n_coefficient`, regardless of their magnitudes.
 
-| Precision type | `n_bits` | `n_coefficient` | `n_exponent` | Largest relative difference between representable values | `abs(value)` range |
+| Precision type | `n_bits` | `n_coefficient` | `n_exponent` | Largest relative difference between representable values | `abs[value]` range |
 |---|---|---|---|---|---|
 | `std::float16_t` | 16 | 10 | 5 | 9.8e-4 | 6e-5 to 7e4 |
 | `std::float32_t` | 32 | 23 | 8 | 1.2e-7 | 1e-38 to 3e38 |
@@ -50,26 +52,56 @@ which is at most `2^-n_coefficient`, regardless of their magnitudes.
 
 With this, it is important to realise that rounding not only affects how values are stored, but also the result of evaluating expressions, since intermediate values also need to be represented with the same finite precision. When an operation produces a value that cannot be represented exactly, it rounds to the nearest representation.
 
-It then follows that an operation acting on a value that produces a change smaller than the rounding threshold, `delta(value) / 2`, will leave the value unchanged. Numerical addition is therefore not associative, and to see why, consider `std::float64_t` precision with `a = 1.0`, so that `delta(a) = 2^-52`, and `b = 3/8 * delta(a) = 3 * 2^-55`:
+It then follows that an operation acting on a value that produces a change smaller than the rounding threshold, `delta[value] / 2`, will leave the value unchanged.
+
+### Order of operation
+
+Numerical addition is not associative, and to see why, consider `std::float64_t` precision with `a = 1.0`, so that `delta[a] = 2^-52`, and `b = 3/8 * delta[a] = 3 * 2^-55`:
 
 ```text
 (a + b) + b  ->  1.0
 a + (b + b)  ->  1.0000000000000002
 ```
 
-Even though both orderings combine the same exactly representable values, they yield different results. This is because `b = 3/8 * delta(a)` is smaller than the rounding threshold, so `a + b` rounds back down to `a`. Combining the two small terms first gives `b + b = 3/4 * delta(a)`, which exceeds the rounding threshold, so the result reaches the next representable value:
+Even though both orderings combine the same exactly representable values, they yield different results. This is because `b = 3/8 * delta[a]` is smaller than the rounding threshold, so `a + b` rounds back down to `a`. Combining the two small terms first gives `b + b = 3/4 * delta[a]`, which exceeds the rounding threshold, so the result reaches the next representable value:
 
 ```text
 a = 1.0        rounding threshold           1.0000000000000002
  |---------------------*---------------------|
                   ^               ^
-    a + 3/8 delta(a)              a + 3/4 delta(a)
+    a + 3/8 delta[a]              a + 3/4 delta[a]
          rounds down              rounds up
 ```
 
 The two expressions for summing `a` and `b` land on opposite sides of the rounding threshold, and therefore yield results that differ by one bit.
 
-This is not a mistake, and in exact arithmetic it would not matter. It matters here because something in the solver produces two computations that ought to agree: a location and the one that a 180 degree rotation about the domain centre maps it onto compute the same quantity from terms whose roles have been exchanged, so a fixed order makes the two sum in opposite sequence. Finding and fixing the places where this happens is what the rest of this article is about.
+### Requirement for point-reflection symmetry
+
+The test problem that led to this hunt was the Orszag-Tang vortex, whose flow is set up to be symmetric under the point reflection `(x, y) -> (-x, -y)`. On a domain with `x, y` in `[-L/2, L/2]`, the dynamics in one corner should therefore be an exact reflection of the dynamics in the opposite corner. And I found that it almost was, but not everywhere.
+
+What the symmetry demands of the arithmetic follows from how each point is updated. Writing `dx` for the cell spacing, a point at `x` is updated from the values at `x-dx`, `x`, and `x+dx`:
+
+```text
+           x-dx         x          x+dx
+   ... -----*-----|-----*-----|-----*----- ...
+               x-dx/2       x+dx/2
+```
+
+A solution with this symmetry satisfies `y[x] = y[-x]` everywhere, so `y[-x-dx] = y[x+dx]` and `y[-x+dx] = y[x-dx]`, which means the point at `-x` is updated from the same three values with the outer pair exchanged:
+
+```text
+at x     :  (y[x-dx] + y[x]) + y[x+dx]
+at -x    :  (y[x+dx] + y[x]) + y[x-dx]
+```
+
+These are the two orderings from the example above, so they can disagree in the last bit. They agree bit for bit only when the terms the symmetry exchanges meet each other first:
+
+```text
+at x     :  (y[x-dx] + y[x+dx]) + y[x]
+at -x    :  (y[x+dx] + y[x-dx]) + y[x]
+```
+
+since the two then differ by a single commutation, which is exact. That is what the symmetry requires of every expression in the solver, and the rest of this article is an account of finding the places where it was not met.
 
 ---
 
