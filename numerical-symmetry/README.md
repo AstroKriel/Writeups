@@ -48,30 +48,30 @@ which is at most `2^-n_coefficient`, regardless of their magnitudes.
 
 With this, it is important to realise that rounding not only affects how values are stored, but also the result of evaluating expressions, since intermediate values also need to be represented with the same finite precision. When an operation produces a value that cannot be represented exactly, it rounds to the nearest representation.
 
-It then follows that an operation acting on a value that produces a change smaller than the rounding threshold, `delta(value) / 2`, will leave the value unchanged. This is why numerical addition is not associative. Consider, for example, `std::float64_t` precision with `a = 1.0` and `b = 3/8 * delta(1.0) = 3 * 2^-55`, where `delta(1.0) = 2^-52`:
+It then follows that an operation acting on a value that produces a change smaller than the rounding threshold, `delta(value) / 2`, will leave the value unchanged.
+
+### The order of a operation
+
+Numerical addition is not associative, and to see why, consider `std::float64_t` precision with `a = 1.0`, so that `delta(a) = 2^-52`, and `b = 3/8 * delta(a) = 3 * 2^-55`:
 
 ```text
 (a + b) + b  ->  1.0
 a + (b + b)  ->  1.0000000000000002
 ```
 
-Even though both orderings combine the same exactly representable values, they yield different results. This is because shifting `a` by `3/8 * delta(1.0)` falls short of the rounding threshold, so the result rounds back down to `1.0`. Combining the two small terms together first gives `b + b = 3/4 * delta(1.0)`, which exceeds the rounding threshold, so the result reaches the next representable value:
+Even though both orderings combine the same exactly representable values, they yield different results. This is because `b = 3/8 * delta(a)` is smaller than the rounding threshold, so `a + b` rounds back down to `a`. Combining the two small terms first gives `b + b = 3/4 * delta(a)`, which exceeds the rounding threshold, so the result reaches the next representable value:
 
 ```text
-1.0           rounding threshold            1.0000000000000002
+a = 1.0        rounding threshold           1.0000000000000002
  |---------------------*---------------------|
                   ^               ^
- 1.0 + 3/8 delta(1.0)             1.0 + 3/4 delta(1.0)
+    a + 3/8 delta(a)              a + 3/4 delta(a)
          rounds down              rounds up
 ```
 
 The two expressions for summing `a` and `b` land on opposite sides of the rounding threshold, and therefore yield results that differ by one bit.
 
-Two patterns in particular are prone to this. The first is any sum of three or more terms, since the order in which they are written decides which pairs meet first, and that is the shape of every weighted combination in the solver:
-
-```text
-y = w_0 * x_0 + w_1 * x_1 + w_2 * x_2
-```
+### The choice of expression
 
 The second is a quantity that could be computed in more than one way, where the forms agree in exact arithmetic but not in the last bit. All three of these compute the midpoint of `a` and `b`:
 
