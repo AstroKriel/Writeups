@@ -5,9 +5,7 @@ date_updated: 2026-08-10
 draft: true
 ---
 
-Quokka is an astrophysical simulation code that targets flows spanning a wide range of scales and regimes in galaxies. To support this, I have implemented a series of schemes into the code that aim to remain accurate enough to resolve low-Mach, instability-driven dynamics, which is achieved by minimising the amount of dissipation in the solver. The solver, however, needs to remain robust against strong shocks, and therefore dissipation is intentionally introduced only in regions where it is required to stabilise the scheme. The byproduct of minimising dissipation is that numerical artefacts can remain undamped, and therefore need to be cut off at their source.
-
-This is what I encountered: symmetric test problems did not stay symmetric. The departures started small, in some cases no more than the last bit of a floating-point number, seeded by expressions whose evaluation order rounds symmetric inputs to different values. Wherever the flow then developed sharp enough gradients, small differences at the grid scale were amplified by the very instabilities the scheme was built to resolve, until they were large enough to affect the flow. This article documents how I tracked down and fixed these sources of asymmetry, and what diagnostic workflow proved productive.
+Quokka is an astrophysical simulation code that targets flows spanning a wide range of scales and regimes in galaxies. To support this, I extended its hydrodynamic solvers to magnetohydrodynamics (MHD) by adding a series of schemes that only introduce numerical dissipation where it is needed to stabilise the solution against shocks. In doing so, I found that symmetric test problems did not stay symmetric: expressions whose evaluation order rounds symmetric inputs to different values seeded differences in the last bit of a floating-point number, and with little dissipation to damp them, those differences grew. This article documents how I tracked down and fixed these sources of asymmetry, and what diagnostic workflow proved productive.
 
 ## Algebraic patterns that introduce bit-level differences
 
@@ -74,9 +72,9 @@ Even though both orderings combine the same exactly representable values, they y
 ```text
 a = 1.0        rounding threshold           1.0000000000000002
  |---------------------*---------------------|
-                  ^               ^
-    a + 3/8 delta[a]              a + 3/4 delta[a]
-         rounds down              rounds up
+                  ^                 ^
+    a + 3/8 delta[a]                a + 3/4 delta[a]
+         rounds down                rounds up
 ```
 
 The two expressions for summing `a` and `b` land on opposite sides of the rounding threshold, and therefore yield results that differ by one bit.
