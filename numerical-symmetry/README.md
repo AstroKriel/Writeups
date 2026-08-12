@@ -5,7 +5,7 @@ date_updated: 2026-08-10
 draft: true
 ---
 
-Quokka is an astrophysical simulation code that targets flows spanning a wide range of scales and regimes in galaxies. To support this, I have implemented schemes in Quokka that aim to remain accurate enough to resolve low-Mach, instability-driven dynamics, which is achieved by minimising the amount of dissipation in the solver. The solver, however, needs to remain robust against strong shocks, and therefore dissipation is intentionally introduced only in regions where it is required to stabilise the scheme. The byproduct of minimising dissipation is that numerical artefacts can remain undamped, and therefore need to be cut off at their source.
+Quokka is an astrophysical simulation code that targets flows spanning a wide range of scales and regimes in galaxies. To support this, I have implemented a series of schemes into the code that aim to remain accurate enough to resolve low-Mach, instability-driven dynamics, which is achieved by minimising the amount of dissipation in the solver. The solver, however, needs to remain robust against strong shocks, and therefore dissipation is intentionally introduced only in regions where it is required to stabilise the scheme. The byproduct of minimising dissipation is that numerical artefacts can remain undamped, and therefore need to be cut off at their source.
 
 This is what I encountered: symmetric test problems did not stay symmetric. The departures started small, in some cases no more than the last bit of a floating-point number, seeded by expressions whose evaluation order rounds symmetric inputs to different values. Wherever the flow then developed sharp enough gradients, small differences at the grid scale were amplified by the very instabilities the scheme was built to resolve, until they were large enough to affect the flow. This article documents how I tracked down and fixed these sources of asymmetry, and what diagnostic workflow proved productive.
 
@@ -52,7 +52,13 @@ which is at most `2^-n_coefficient`, regardless of their magnitudes.
 
 With this, it is important to realise that rounding not only affects how values are stored, but also the result of evaluating expressions, since intermediate values also need to be represented with the same finite precision. When an operation produces a value that cannot be represented exactly, it rounds to the nearest representation.
 
-It then follows that an operation acting on a value that produces a change smaller than the rounding threshold, `delta[value] / 2`, will leave the value unchanged.
+The rounding threshold is half that gap,
+
+```text
+rounding threshold = delta[value] / 2
+```
+
+so an operation that produces a change smaller than it will leave the value unchanged.
 
 ### Order of operation
 
@@ -82,9 +88,9 @@ The test problem that led to this hunt was the Orszag-Tang vortex, whose flow is
 To see what point reflection symmetry requires, consider a `value` computed from `y` evaluated at `x-dx`, `x`, and `x+dx`:
 
 ```text
-           x-dx         x          x+dx
-   ... -----*-----|-----*-----|-----*----- ...
-               x-dx/2       x+dx/2
+            x-dx         x          x+dx
+   ... |-----*-----|-----*-----|-----*-----| ...
+                x-dx/2       x+dx/2
 ```
 
 where `dx` is the cell width, so cell centres sit at integer multiples of `dx`, and cell interfaces sit between them. Each term in the calculation carries a weight `w` that the scheme is free to choose dynamically:
@@ -108,23 +114,41 @@ The expressions for `value[x]` and `value[-x]` now differ only by the order of t
 
 ### Where the problem first appeared
 
-Perfect symmetry in a turbulent, non-linear flow is quite an artificial scenario, but nevertheless one we are free to explore numerically. The Orszag-Tang vortex is exactly such a scenario, where an initially smooth vortex, threaded by a magnetic field, is evolved into interacting shocks and current sheets that remain symmetric under point reflection. This test is widely used to exercise every part of an MHD solver, since parts of the flow become reconnection-dominated while others remain smooth.
+While perfect symmetry in a turbulent, non-linear flow is quite an artificial scenario, we are nevertheless free to explore it numerically. This is exactly the scenario that the Orszag-Tang vortex sets up: an initially smooth vortex is evolved into a state filled with tearing-unstable current sheets that spiral symmetrically around the domain centre.
 
-The symmetry did not hold. The departures appeared in the outer part of the vortex, where the gradients are steepest and the turbulent structure densest, and only at high resolution: on a coarser grid the scheme's numerical dissipation damps a round-off-level difference before it can grow, while refining the grid reduces that dissipation and leaves round-off untouched. That is where the problem announced itself, though not where it had to be found; once the question became whether the residual was exactly zero rather than whether it was small, the same defect turned up on a grid small enough to run on a laptop.
+![Current density in the Orszag-Tang vortex at t=0.85, run with 1024^2 cells, alongside its departure from point-reflection symmetry](figures/orszag-tang-asymmetry.png)
 
-Smaller versions of the same problem were not a substitute. The asymmetry still formed, but at coarser resolutions it stayed far below anything that could affect the flow, and even at full resolution it only became significant late in the run. A test that has to run at production scale, to completion, before it says anything useful is not one you can iterate on.
+At every resolution I tested, bit-level symmetry broke once sharp gradients formed, for example in the 1024^2 resolution simulation shown in the figure above. On coarser grids the asymmetry stayed small enough to leave the dynamics largely unaffected, but at production scale the seeds were amplified by the tearing instabilities that the higher resolution resolves. Asymmetry therefore had to be fixed at the source, rather than suppressed by adding dissipation to the scheme, which would degrade its accuracy. Fleischmann, Adami and Adams (2019) argue that asymmetry of this kind is an issue in floating-point arithmetic rather than a property of the scheme. I drew on their paper repeatedly through this investigation, and it is really worth a read!
 
-
-### Bisecting by physics module
+### Bisecting the physics
 
 Switching a subsystem off halves the search for free. The next test was a problem with the magnetic field set to zero, so the update followed the pure hydrodynamic path, and the symmetry held exactly.
 
-I ran this test with the lowest-order reconstruction, so the high-order path never executed, and the problem's symmetry was a diagonal transpose, which exchanges the sweep directions while leaving the order of terms within each sweep intact. A summation order that breaks under point reflection survives that transpose untouched, so the defect could not have appeared even had the reconstruction been running. What would have found it, cheaply and much earlier, is a pure hydrodynamic problem carrying point-reflection symmetry, run at high order.
+At the time I had not worked out what the symmetry requires of an expression, so neither limitation of this test was apparent. I ran it with the lowest-order reconstruction, so the high-order path never executed, and the problem's symmetry was a diagonal transpose, which exchanges the sweep directions while leaving the order of terms within each sweep intact. A summation order that breaks under point reflection survives that transpose untouched, so the defect could not have appeared even had the reconstruction been running. What would have found it, cheaply and much earlier, is a pure hydrodynamic problem carrying point-reflection symmetry, run at high order.
 
-4. A smooth flow, run across the available schemes. The simpler schemes held exactly while one of the higher-order ones did not, narrowing the search to what that scheme does differently.
+### Sweeping with different schemes
 
-5. A sharp, symmetric feature advanced by a single step. Put the solver directly into the failing regime and gave a yes or no answer.
+The solver carries a tiered set of reconstruction schemes, from the simplest through to the one used in production, so that accuracy can be traded against robustness in controlled steps rather than all at once. A side effect is that the simpler schemes act as a control for the more complex ones: on a symmetric problem all of them should hold the symmetry exactly, since each is a different route to the same answer.
+
+The simpler schemes held to the bit. The most complex did not. That narrowed the search to whatever it does that the others do not, with nothing instrumented and nothing written.
+
+### Studying the problematic regime directly
+
+Rather than waiting for the flow to produce steep gradients, the last test builds them into the initial condition: two current sheets, each depending only on the coordinate it is not aligned with, with uniform density and pressure.
+
+```text
+b_x[x, y] = b_value * tanh[sin[2*pi*y] / delta]
+b_y[x, y] = b_value * tanh[sin[2*pi*x] / delta]
+v_x[x, y] = v_value * tanh[sin[2*pi*y] / delta]
+v_y[x, y] = v_value * tanh[sin[2*pi*x] / delta]
+```
+
+Every term is odd under the point reflection, so the initial condition carries the symmetry exactly. Each field component depends only on the orthogonal coordinate, so the field is divergence-free by construction. I chose to set the sheet width `delta = 1e-6`, which is small enough that steep gradients form at the low resolution I could run on my local machine.
 
 ## Bisecting the solver
 
 ## What I fixed
+
+## Further reading
+
+- Fleischmann, N., Adami, S., and Adams, N. A. (2019). Numerical symmetry-preserving techniques for low-dissipation shock-capturing schemes. *Computers and Fluids* 189, 94-107.
