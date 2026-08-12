@@ -63,8 +63,8 @@ so an operation that produces a change smaller than it will leave the value unch
 Numerical addition is not associative, and to see why, consider `std::float64_t` precision with `a = 1.0`, so that `delta[a] = 2^-52`, and `b = 3/8 * delta[a] = 3 * 2^-55`:
 
 ```text
-(a + b) + b  ->  1.0
-a + (b + b)  ->  1.0000000000000002
+(a + b) + b -> 1.0
+a + (b + b) -> 1.0000000000000002
 ```
 
 Even though both orderings combine the same exactly representable values, they yield different results. This is because `b = 3/8 * delta[a]` is smaller than the rounding threshold, so `a + b` rounds back down to `a`. Combining the two small terms first gives `b + b = 3/4 * delta[a]`, which exceeds the rounding threshold, so the result reaches the next representable value:
@@ -120,9 +120,9 @@ At every resolution I tested, bit-level symmetry broke once sharp gradients form
 
 ### Bisecting the physics
 
-Switching a subsystem off halves the search for free. The next test was a problem with the magnetic field set to zero, so the update followed the pure hydrodynamic path, and the symmetry held exactly.
+To answer whether asymmetry was introduced by the MHD solver, or was already present in the existing hydrodynamic solvers, I ran the Liska-Wendroff implosion problem with both solvers (setting magnetic fields to zero in the MHD run). The implosion only evolves correctly if the solver preserves the problem's symmetry, and both runs did. Unfortunately, though, while the premise was right, I did not appreciate at the time that this was not the symmetry I needed: the implosion is centred on a corner of the domain, so the problem is mirror-symmetric about the domain diagonal, `(x, y) -> (y, x)`, rather than point-symmetric about the centre, `(x, y) -> (-x, -y)`.
 
-At the time I had not worked out what the symmetry requires of an expression, so neither limitation of this test was apparent. I ran it with the lowest-order reconstruction, so the high-order path never executed, and the problem's symmetry was a diagonal transpose, which exchanges the sweep directions while leaving the order of terms within each sweep intact. A summation order that breaks under point reflection survives that transpose untouched, so the defect could not have appeared even had the reconstruction been running. What would have found it, cheaply and much earlier, is a pure hydrodynamic problem carrying point-reflection symmetry, run at high order.
+Here it is worth noting that one source of point reflection asymmetry lived in one of the reconstruction schemes, which a pure hydrodynamic problem could have exposed. Such a problem needs a symmetry `(x, y) -> (-x, -y)`, which a vortex provides naturally, as would an implosion centred in the middle of the domain rather than in a corner.
 
 ### Sweeping with different schemes
 
