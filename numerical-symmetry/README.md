@@ -120,30 +120,34 @@ At every resolution I tested, bit-level symmetry broke once sharp gradients form
 
 ### Bisecting the physics
 
-To answer whether asymmetry was introduced by the MHD solver, or was already present in the existing hydrodynamic solvers, I ran the Liska-Wendroff implosion problem with both solvers (setting magnetic fields to zero in the MHD run). The implosion only evolves correctly if the solver preserves the problem's symmetry, and both runs did. Unfortunately, though, while the premise was right, I did not appreciate at the time that this was not the symmetry I needed: the implosion is centred on a corner of the domain, so the problem is mirror-symmetric about the domain diagonal, `(x, y) -> (y, x)`, rather than point-symmetric about the centre, `(x, y) -> (-x, -y)`.
+To answer whether asymmetry was introduced by the MHD solver, or was already present in the existing hydrodynamic solvers, I ran the Liska-Wendroff implosion problem with both solvers (setting magnetic fields to zero in the MHD run). The implosion only evolves correctly if the solver preserves the problem's symmetry, and both runs did. Unfortunately, though, while the premise was right, I did not appreciate at the time that this test did not exercise the right symmetry: the implosion is centred on a corner of the domain, so the problem is mirror-symmetric about the domain diagonal, `(x, y) -> (y, x)`, rather than point-symmetric about the centre, `(x, y) -> (-x, -y)`.
 
-Here it is worth noting that one source of point reflection asymmetry lived in one of the reconstruction schemes, which a pure hydrodynamic problem could have exposed. Such a problem needs a symmetry `(x, y) -> (-x, -y)`, which a vortex provides naturally, as would an implosion centred in the middle of the domain rather than in a corner.
+Later I realised that one of the sources of point reflection asymmetry was in the highest-order reconstruction scheme, which a pure hydrodynamic problem could have exposed. Though, such a problem would need the symmetry `(x, y) -> (-x, -y)`, and a flow with non-monotonic structure, since the limiter only engages where the reconstruction stops being monotone, and that is the branch the defect sat in. The implosion test would have satisfied both criteria if the converging point were shifted from the domain corner to its centre, as would a centred, non-advecting vortex.
+
+### Studying the problematic regime directly
+
+Rather than return to the Orszag-Tang vortex, where I needed to wait many time steps for sharp current sheets to form, I opted to directly set up a simulation where current sheets satisfy `(x, y) -> (-x, -y)` from the get-go. This set up looked like:
+
+```text
+b_x[x, y] = tanh[sin[2*pi*y] / width]; v_x[x, y] =  tanh[sin[2*pi*y] / width]
+b_y[x, y] = tanh[sin[2*pi*x] / width]; v_y[x, y] = -tanh[sin[2*pi*x] / width]
+```
+
+on a domain with `x, y` in `[-1/2, 1/2]`, and the sheet width parameterised by the number of cells it spans,
+
+```text
+width = pi * n_sheet / n_cells
+```
+
+where I ran with `n_sheet = 1` and `n_cells = 64` on my local machine. Since these initial conditions satisfy `(x, y) -> (-x, -y)`, and `vec[v]` is not parallel to `vec[b]`, the electromotive force `-vec[v] x vec[b]` is non-zero, and only a few time steps were needed to expose sources of symmetry breaking. This made bisecting the codebase far more practical than with the Orszag-Tang vortex.
+
+## Bisecting the solver
 
 ### Sweeping with different schemes
 
 The solver carries a tiered set of reconstruction schemes, from the simplest through to the one used in production, so that accuracy can be traded against robustness in controlled steps rather than all at once. A side effect is that the simpler schemes act as a control for the more complex ones: on a symmetric problem all of them should hold the symmetry exactly, since each is a different route to the same answer.
 
 The simpler schemes held to the bit. The most complex did not. That narrowed the search to whatever it does that the others do not, with nothing instrumented and nothing written.
-
-### Studying the problematic regime directly
-
-Rather than waiting for the flow to produce steep gradients, the last test builds them into the initial condition: two current sheets, each depending only on the coordinate it is not aligned with, with uniform density and pressure.
-
-```text
-b_x[x, y] = b_value * tanh[sin[2*pi*y] / delta]
-b_y[x, y] = b_value * tanh[sin[2*pi*x] / delta]
-v_x[x, y] = v_value * tanh[sin[2*pi*y] / delta]
-v_y[x, y] = v_value * tanh[sin[2*pi*x] / delta]
-```
-
-Every term is odd under the point reflection, so the initial condition carries the symmetry exactly. Each field component depends only on the orthogonal coordinate, so the field is divergence-free by construction. I chose to set the sheet width `delta = 1e-6`, which is small enough that steep gradients form at the low resolution I could run on my local machine.
-
-## Bisecting the solver
 
 ## What I fixed
 
