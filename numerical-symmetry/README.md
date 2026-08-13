@@ -9,8 +9,6 @@ Quokka is an astrophysical simulation code that targets flows spanning a wide ra
 
 ## Algebraic patterns that introduce bit-level differences
 
-### Representable values and rounding
-
 When evaluating algebraic expressions on a computer, it is important to remember that the values being operated on are stored with finite precision, so associativity and distributivity are not guaranteed the way they are on paper. To see why, consider the bit precision budget allocated to representing a value, split between storing its sign, coefficient (the significant digits), and exponent (order of magnitude):
 
 ```text
@@ -110,8 +108,6 @@ The expressions for `value[x]` and `value[-x]` now differ only by the order of t
 
 ## Finding the regimes where symmetry breaks
 
-### Where the problem first appeared
-
 While perfect symmetry in a turbulent, non-linear flow is quite an artificial scenario, we are nevertheless free to explore it numerically. This is exactly the scenario that the Orszag-Tang vortex sets up: an initially smooth vortex is evolved into a state filled with tearing-unstable current sheets that spiral symmetrically around the domain centre.
 
 ![Current density in the Orszag-Tang vortex at t=0.85, run with 1024^2 cells, alongside its departure from point-reflection symmetry](figures/orszag-tang-asymmetry.png)
@@ -142,6 +138,41 @@ width = pi * n_sheet / n_cells
 where I ran with `n_sheet = 1` and `n_cells = 64` on my local machine. Since these initial conditions satisfy `(x, y) -> (-x, -y)`, and `vec[v]` is not parallel to `vec[b]`, the electromotive force `-vec[v] x vec[b]` is non-zero, and only a few time steps were needed to expose sources of symmetry breaking. This made bisecting the codebase far more practical than with the Orszag-Tang vortex.
 
 ## Bisecting the solver
+
+Quokka adopts a second order Runge-Kutta time integrator, where both stages perform the same sequence of operations. Since the source of asymmetry first acts in the first stage, I disabled the second, which leaves a forward Euler integration that runs the following sequence once per time step:
+
+```text
+        operations in a single RK stage:             available schemes:
+                                                |
+  reconstruct conserved states to cell faces ---* <- PCM, PLM, PPM, PPM-EP
+                                                |
+      solve the Riemann problem across faces ---*
+                                                |
+           reconstruct v and b to cell edges ---* <- PCM, PLM, PPM, PPM-EP
+                                                |
+ compute the four EMF quadrants at each edge ---* <- 3x schemes
+                                                |
+     average the EMF quadrants onto the edge ---* <- 2x schemes
+                                                |
+update the cell-centred conserved quantities ---*
+                                                |
+      update the face-centred magnetic field ---*
+                                                |
+                                                v
+```
+
+Several of these operations can be run with different schemes, including the EMF compute and EMF averaging operations, and the reconstruction (i.e. interpolation) operations, where:
+
+```text
+order 1: piece-wise constant (PCM)
+order 2: piece-wise linear (PLM)
+order 3: piece-wise parabolic (PPM)
+order 5: extrema-preserving piece-wise parabolic (PPM-EP)
+```
+
+The order of each scheme sets how many neighbouring cells are used, with higher orders producing more accurate estimates in smooth flows. They achieve this through more arithmetic, and the more neighbours a scheme combines, the harder it becomes to group them in a symmetric way. The same argument extends to every part of the code that combines values from neighbouring cells.
+
+In total, many parts of the code could be the source of the asymmetry, so rather than reading through all of it, I opted to bisect the solver, checking whether `(x, y) -> (-x, -y)` was satisfied after each of these operations. Where an operation broke the symmetry, I dug deeper into it, swapping between schemes where alternatives were available to see which of them were affected.
 
 ### Sweeping with different schemes
 
