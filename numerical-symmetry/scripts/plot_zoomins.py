@@ -158,6 +158,7 @@ MAIN_MINOR_TICK_STEP: float = 0.05
 MAIN_LABELED_TICK_VALUES_X: tuple[float, ...] = (-0.5, -0.25, 0, 0.25)
 MAIN_LABELED_TICK_VALUES_Y: tuple[float, ...] = (-0.5, -0.25, 0, 0.25, 0.5)
 
+CBAR_THICKNESS: float = 0.055
 CURRENT_DENSITY_PALETTE_NAME: str = "cmr.gothic_r"
 CURRENT_DENSITY_PALETTE_RANGE: tuple[float, float] = (0.0, 1.0)
 CURRENT_DENSITY_CBAR_BOUNDS: tuple[float, float] = (-3.1, -0.5)
@@ -254,6 +255,7 @@ def plot_sarray_2d(
             ),
             label=CURRENT_DENSITY_LABEL,
             cbar_side="top",
+            cbar_thickness=CBAR_THICKNESS,
             label_size=24,
             label_pad=18.0,
         )
