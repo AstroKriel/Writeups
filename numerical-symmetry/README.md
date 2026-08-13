@@ -106,7 +106,7 @@ The expressions for `value[x]` and `value[-x]` now differ only by the order of t
 
 ---
 
-## Finding the regimes where symmetry breaks
+## Finding where symmetry breaks
 
 While perfect symmetry in a turbulent, non-linear flow is quite an artificial scenario, we are nevertheless free to explore it numerically. This is exactly the scenario that the Orszag-Tang vortex sets up: an initially smooth vortex is evolved into a state filled with tearing-unstable current sheets that spiral symmetrically around the domain centre.
 
@@ -137,7 +137,7 @@ width = pi * n_sheet / n_cells
 
 where I ran with `n_sheet = 1` and `n_cells = 64` on my local machine. Since these initial conditions satisfy `(x, y) -> (-x, -y)`, and `vec[v]` is not parallel to `vec[b]`, the electromotive force `-vec[v] x vec[b]` is non-zero, and only a few time steps were needed to expose sources of symmetry breaking. This made bisecting the codebase far more practical than with the Orszag-Tang vortex.
 
-## Bisecting the solver
+### Bisecting the solver
 
 Quokka adopts a second order Runge-Kutta time integrator, where both stages perform the same sequence of operations. Since the source of asymmetry first acts in the first stage, I disabled the second, which leaves a forward Euler integration that runs the following sequence once per time step:
 
@@ -146,7 +146,7 @@ Quokka adopts a second order Runge-Kutta time integrator, where both stages perf
                                                 |
   reconstruct conserved states to cell faces ---* <- PCM, PLM, PPM, PPM-EP
                                                 |
-      solve the Riemann problem across faces ---*
+                   solve the Riemann problem ---*
                                                 |
            reconstruct v and b to cell edges ---* <- PCM, PLM, PPM, PPM-EP
                                                 |
@@ -161,7 +161,9 @@ update the cell-centred conserved quantities ---*
                                                 v
 ```
 
-Several of these operations can be run with different schemes, including the EMF compute and EMF averaging operations, and the reconstruction (i.e. interpolation) of quantities, with the following options:
+Several of these operations can be run with different schemes, including the EMF compute and EMF averaging operations, and the reconstruction (i.e. interpolation) of quantities.
+
+The order of each reconstruction scheme:
 
 ```text
 order 1: piece-wise constant (PCM)
@@ -170,17 +172,147 @@ order 3: piece-wise parabolic (PPM)
 order 5: extrema-preserving piece-wise parabolic (PPM-EP)
 ```
 
-The order of each reconstruction scheme changes how many neighbouring cells are used in the calculation, with higher orders producing more accurate estimates (in smooth flows). They achieve this through more arithmetic, and the more neighbours a scheme combines, the harder it becomes to group them in a symmetric way.
+changes how many neighbouring cells are used in the calculation, with higher orders producing more accurate estimates (in smooth flows). They achieve this through more arithmetic, but the more neighbours a scheme combines, the harder it becomes to group them in a symmetric way. The lower orders are therefore useful as a control, since they combine so few terms that there is little opportunity for the grouping to break the simulation's symmetry.
 
 The same argument extends to every part of the code that combines values from neighbouring cells. In total, many parts of the code could be the source of the asymmetry, so rather than reading through all of it, I opted to bisect the solver, checking whether `(x, y) -> (-x, -y)` was satisfied after each of these operations. Where an operation broke the symmetry, I dug deeper into it, swapping between schemes where alternatives were available to see which of them were affected.
 
-### Sweeping with different schemes
+In my digging, it was useful to build a suite of (temporary) utility functions that allowed me to jump to different parts of the solver and check `(x, y) -> (-x, -y)`. This included:
 
-The solver carries a tiered set of reconstruction schemes, from the simplest through to the one used in production, so that accuracy can be traded against robustness in controlled steps rather than all at once. A side effect is that the simpler schemes act as a control for the more complex ones: on a symmetric problem all of them should hold the symmetry exactly, since each is a different route to the same answer.
+```cpp
+auto rotateIndex(const int index, const int n_cells, const bool is_face) -> int
+{
+    return is_face ? (n_cells - index) : (n_cells - 1 - index);
+}
+```
 
-The simpler schemes held to the bit. The most complex did not. That narrowed the search to whatever it does that the others do not, with nothing instrumented and nothing written.
+where `is_face` was necessary, since cell interfaces rotate to a different index:
 
-## What I fixed
+```text
+|-----x-----|-----|-----|
+|     x  i  |     |     |
+|-----x-----|-----|-----|
+|     |     |     |     |
+|-----|-----|-----|-----|
+|     |     |     |     |
+|-----|-----|-----x-----|
+|     |     | N-i x     |
+|-----|-----|-----x-----|
+```
+
+The point reflection symmetry of a field is checked as follows:
+
+```cpp
+struct SymmetryResidual {
+    int n_broken_pairs = 0;
+    double max_magnitude = 0.0;
+};
+
+auto computeSymmetryResidual(const amrex::Array4<const amrex::Real> &field, const amrex::IntVect &is_face,
+                             const std::array<int, 3> &n_cells, const int sign_r) -> SymmetryResidual
+{
+    SymmetryResidual symmetry_residual;
+    // a cell-centred axis spans n_cells entries, a face-centred one spans n_cells + 1
+    for (int iz = 0; iz < n_cells[2] + is_face[2]; ++iz) {
+        for (int iy = 0; iy < n_cells[1] + is_face[1]; ++iy) {
+            for (int ix = 0; ix < n_cells[0] + is_face[0]; ++ix) {
+                const int ix_r = rotateIndex(ix, n_cells[0], is_face[0] != 0);
+                const int iy_r = rotateIndex(iy, n_cells[1], is_face[1] != 0);
+                if (ix_r < ix || (ix_r == ix && iy_r < iy)) {
+                    continue; // only visit each symmetry pair once
+                }
+                const double value = field(ix, iy, iz);
+                const double value_r = field(ix_r, iy_r, iz);
+                const double difference = value - sign_r * value_r;
+                if (difference != 0.0) {
+                    ++symmetry_residual.n_broken_pairs;
+                    symmetry_residual.max_magnitude = std::max(symmetry_residual.max_magnitude, std::abs(difference));
+                }
+            }
+        }
+    }
+    return symmetry_residual;
+}
+```
+
+where it is important to note that in-plane vector components flip sign under `(x, y) -> (-x, -y)`, while scalars and out-of-plane components remain unchanged:
+
+```cpp
+auto computeScalarResidual(const amrex::Array4<const amrex::Real> &field, const amrex::IntVect &is_face,
+                           const std::array<int, 3> &n_cells) -> SymmetryResidual
+{
+    return computeSymmetryResidual(field, is_face, n_cells, +1);
+}
+
+auto computeVectorComponentResidual(const amrex::Array4<const amrex::Real> &field, const amrex::IntVect &is_face,
+                                    const std::array<int, 3> &n_cells, const quokka::direction dir) -> SymmetryResidual
+{
+    const int sign_r = (dir == quokka::direction::z) ? +1 : -1;
+    return computeSymmetryResidual(field, is_face, n_cells, sign_r);
+}
+```
+
+## Restoring point reflection symmetry
+
+The bisection ended at three expressions: one in the reconstruction, one in the EMF averaging, and one in the Riemann solver. Every one of them is mathematically correct, and every one of them combines its terms in an order that does not survive the reflection.
+
+### The reconstruction
+
+This was the one case where swapping schemes was enough on its own. Running the order ladder on a smooth vortex rather than on the current sheets keeps the limiters out of the way, so the orders differ in only one code path, and the result separated cleanly: the lower orders held the symmetry exactly, and only the highest broke it.
+
+That path computes a weighted sum over three candidate stencils, left to right:
+
+```cpp
+q_x = wL * sL_x + wC * sC_x + wR * sR_x;      // before
+q_x = (wL * sL_x + wR * sR_x) + wC * sC_x;    // after
+```
+
+The reflection exchanges the left and right stencils, so pairing them before the centre turns the difference between a point and its mirror into a commutation, which is exact. The second moment and the weight normalisation are the same shape and took the same treatment.
+
+One term in the same function needed something different, because it was not a grouping problem but an ordering one. The left-biased stencil was written outside-in while its right-biased sibling was written centre-out, so the two never mirrored term for term:
+
+```cpp
+sL_x = -2.0 * q[i-1] + 0.5 * q[i-2] + 1.5 * q[i];   // before
+sL_x =  1.5 * q[i] - 2.0 * q[i-1] + 0.5 * q[i-2];   // after, mirroring sR_x term for term
+```
+
+### The EMF averaging
+
+This one came out of checking between operations rather than from swapping schemes. The reconstructed states were exactly symmetric, and so were the four EMF quadrants at each edge, but the averaged EMF was not, which left a single function.
+
+```cpp
+(emf_LB - emf_LT + emf_RB - emf_RT)        // before
+((emf_LB - emf_RT) + (emf_RB - emf_LT))    // after
+```
+
+The reflection exchanges the bottom-left quadrant with the top-right, and the bottom-right with the top-left, so the terms combined first were not the terms that mirror onto each other.
+
+### The Riemann solver
+
+The last one could only be found by position. There is no alternative Riemann solver to swap in, and the branch it sits in exists only when the transverse field is non-zero, so no comparison against the hydrodynamic path could reach it either.
+
+At the double-star state, a quantity shared by both sides was evaluated from the left alone:
+
+```cpp
+// before: computed from the left state only
+tmp = spds[2] * bx + (dstar_L.my * dstar_L.by + dstar_L.mz * dstar_L.bz) / dstar_L.rho;
+```
+
+A face and its mirror swap left and right, so the two carried different round-off. Evaluating both sides and averaging them removes the asymmetry without changing the value beyond round-off.
+
+### Locking it in
+
+None of this stays fixed unless it is checked, so the same comparison now runs at the end of the Orszag-Tang test:
+
+```cpp
+const int i_rot = rotateIndex(i, nx, is_face[0]);
+const int j_rot = rotateIndex(j, ny, is_face[1]);
+const amrex::Real expected = (parity == Rot180Parity::Even) ? val : -val;
+if (field(i_rot, j_rot, k) != expected) { ++num_diffs; }
+```
+
+I verified it in both directions: it passes against the fixes, and it aborts with per-cell diagnostics when one of them is reverted.
+
+
 
 ## Further reading
 
