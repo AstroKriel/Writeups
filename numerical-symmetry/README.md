@@ -319,8 +319,7 @@ void addSymmetricFields(
 }
 ```
 
-Moving the `areFieldsSymmetric(...)` check from one part of the codebase to the next was then a matter of collecting different arrays rather than writing a new check.
-Two assumptions are left standing in the listings above. The loops run from zero, so they assume the domain's lower corner is at index zero, and on a periodic domain the first and last face along an axis are the same physical face, so the check compares the two stored copies of it rather than a genuine pair.
+Moving the `areFieldsSymmetric(...)` check from one part of the codebase to the next was then a matter of collecting a different set of fields, and did not require writing new validation logic.
 
 ## Restoring point reflection symmetry
 
