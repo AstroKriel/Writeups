@@ -179,7 +179,8 @@ The same argument extends to every part of the code that combines values from ne
 In my digging, it was useful to build a suite of (temporary) utility functions that allowed me to jump to different parts of the solver and check `(x, y) -> (-x, -y)`. This included:
 
 ```cpp
-auto rotateIndex(
+/// Return the index that `index` maps to under `(x, y) -> (-x, -y)` reflection.
+auto reflectIndex(
     const int index,
     const int n_cells,
     const bool is_face
@@ -189,7 +190,7 @@ auto rotateIndex(
 }
 ```
 
-where `is_face` was necessary, since cell interfaces rotate to a different index:
+where `is_face` was necessary, since cell interfaces reflect to a different index:
 
 ```text
 |-----x-----|-----|-----|
@@ -212,6 +213,7 @@ struct SymmetryResidual
     double max_magnitude = 0.0;
 };
 
+/// Compare every value in `field` against its corresponding value at `(-x, -y)`.
 auto computeSymmetryResidual(
     const amrex::Array4<const amrex::Real> &field,
     const amrex::IntVect &is_face,
@@ -224,8 +226,8 @@ auto computeSymmetryResidual(
     for (int iz = 0; iz < n_cells[2] + is_face[2]; ++iz) {
         for (int iy = 0; iy < n_cells[1] + is_face[1]; ++iy) {
             for (int ix = 0; ix < n_cells[0] + is_face[0]; ++ix) {
-                const int ix_r = rotateIndex(ix, n_cells[0], is_face[0] != 0);
-                const int iy_r = rotateIndex(iy, n_cells[1], is_face[1] != 0);
+                const int ix_r = reflectIndex(ix, n_cells[0], is_face[0] != 0);
+                const int iy_r = reflectIndex(iy, n_cells[1], is_face[1] != 0);
                 if (ix_r < ix || (ix_r == ix && iy_r < iy)) {
                     continue; // only visit each symmetry pair once
                 }
@@ -246,64 +248,35 @@ auto computeSymmetryResidual(
 }
 ```
 
-where it is important to note that in-plane vector components flip sign under `(x, y) -> (-x, -y)`, while scalars and out-of-plane components remain unchanged:
-
-```cpp
-auto computeScalarSymmetryResidual(
-    const amrex::Array4<const amrex::Real> &field,
-    const amrex::IntVect &is_face,
-    const std::array<int, 3> &n_cells
-) -> SymmetryResidual
-{
-    return computeSymmetryResidual(field, is_face, n_cells, +1);
-}
-
-auto computeVectorComponentSymmetryResidual(
-    const amrex::Array4<const amrex::Real> &field,
-    const amrex::IntVect &is_face,
-    const std::array<int, 3> &n_cells,
-    const quokka::direction dir
-) -> SymmetryResidual
-{
-    const int sign_r = (dir == quokka::direction::z) ? +1 : -1;
-    return computeSymmetryResidual(field, is_face, n_cells, sign_r);
-}
-```
-
-Both are called by a single entry point:
+where it is important to note that in-plane vector components flip sign under `(x, y) -> (-x, -y)`, but scalars and out-of-plane components remain unchanged. The check itself is called through a single entry point:
 
 ```cpp
 struct SymmetricField
 {
     amrex::MultiFab field;
-    amrex::IntVect is_face;
-    std::optional<quokka::direction> component_dir; // empty for a scalar
+    int sign_r;
 };
 
+/// Return `true` iff every field satisfies `(x, y) -> (-x, -y)` exactly.
 auto areFieldsSymmetric(
     const std::vector<SymmetricField> &fields,
     const std::array<int, 3> &n_cells
 ) -> bool
 {
     int n_broken_pairs = 0;
-    for (const auto &entry : fields) {
-        const amrex::MFIter mfi(entry.field);
-        const auto field = entry.field.const_array(mfi);
-        if (entry.component_dir.has_value()) {
-            n_broken_pairs += computeVectorComponentSymmetryResidual(
-                field,
-                entry.is_face,
+    if (amrex::ParallelDescriptor::IOProcessor()) {
+        for (const auto &entry : fields) {
+            const amrex::MFIter mfi(entry.field);
+            const SymmetryResidual symmetry_residual = computeSymmetryResidual(
+                entry.field.const_array(mfi),
+                entry.field.ixType().toIntVect(),
                 n_cells,
-                *entry.component_dir
-            ).n_broken_pairs;
-        } else {
-            n_broken_pairs += computeScalarSymmetryResidual(
-                field,
-                entry.is_face,
-                n_cells
-            ).n_broken_pairs;
+                entry.sign_r
+            );
+            n_broken_pairs += symmetry_residual.n_broken_pairs;
         }
     }
+    amrex::ParallelDescriptor::Bcast(&n_broken_pairs, 1, amrex::ParallelDescriptor::IOProcessorNumber());
     return n_broken_pairs == 0;
 }
 ```
@@ -311,6 +284,7 @@ auto areFieldsSymmetric(
 where, in practice, I constructed a state to check by collecting the relevant arrays using:
 
 ```cpp
+/// Copy a `field_in` onto a single box covering `domain`.
 auto copyToSingleBox(
     const amrex::MultiFab &field_in,
     const int icomp,
@@ -326,29 +300,27 @@ auto copyToSingleBox(
     return field_out;
 }
 
-auto getComponentDirection(
-    const amrex::IntVect &is_face,
-    const int icomp
-) -> std::optional<quokka::direction>;
-
+/// Append every component of `field_in` to `fields_out`.
 void addSymmetricFields(
     std::vector<SymmetricField> &fields_out,
     const amrex::MultiFab &field_in,
-    const amrex::Box &domain
+    const amrex::Box &domain,
+    const std::vector<int> &signs_r
 )
 {
-    const amrex::IntVect is_face = field_in.ixType().toIntVect();
-    for (int icomp = 0; icomp < field_in.nComp(); ++icomp) {
+    const int n_comp = field_in.nComp();
+    AMREX_ALWAYS_ASSERT(signs_r.size() == static_cast<size_t>(n_comp));
+    for (int icomp = 0; icomp < n_comp; ++icomp) {
         fields_out.push_back({
             copyToSingleBox(field_in, icomp, domain),
-            is_face,
-            getComponentDirection(is_face, icomp)
+            signs_r[icomp]
         });
     }
 }
 ```
 
 Moving the `areFieldsSymmetric(...)` check from one part of the codebase to the next was then a matter of collecting different arrays rather than writing a new check.
+Two assumptions are left standing in the listings above. The loops run from zero, so they assume the domain's lower corner is at index zero, and on a periodic domain the first and last face along an axis are the same physical face, so the check compares the two stored copies of it rather than a genuine pair.
 
 ## Restoring point reflection symmetry
 
@@ -358,18 +330,25 @@ To keep the investigation tractable, I first ran a pass with the lowest order sc
 
 ### The Riemann solver
 
-The residual did not appear at every face, which was itself the clue: whatever broke the symmetry could not sit in the arithmetic that every face performs, but in a path that only some of them take. The solver selects one of four regions at each face from the wave speeds, so the next step was to record which region each face had selected, alongside the region selected at its partner.
-
-That localised it in one run. The faces carrying the residual were the ones in the double-star regions, which exist only when the transverse field is non-zero, and where a quantity shared by both sides was evaluated from the left alone:
-
+Bisecting the solver with the lowest order schemes, against the problem setup I introduced above, revealed that the Riemann solver seeded asymmetry at some cell faces but not others. Since the break was localised, it could not sit in the shared arithmetic that every face evaluated, but had to be confined to a branch of the Riemann solver that only some faces took. Recording which branch each face took, alongside the branch taken by its partner, revealed that the source was in the branch associated with the double-star state, where
 ```cpp
-// before: computed from the left state only
+// before: evaluated from the left state only
 tmp = spds[2] * bx + (dstar_L.my * dstar_L.by + dstar_L.mz * dstar_L.bz) / dstar_L.rho;
 ```
 
-A face and its rotated partner swap left and right, so the two carried different round-off. Evaluating both sides and averaging them removes the asymmetry without changing the value beyond round-off.
+was constructed purely from the left state quantities, which introduced a directional bias that does not respect `(x, y) -> (-x, -y)` symmetry. The fix was to remove this bias with:
 
-The same log then cleared the other branches. Since a face and its partner swap left and right, the regions have to pair up as `(1,4)`, `(2,3)`, `(3,2)` and `(4,1)`, and each region has to be visited before it can be called clean rather than merely untouched. Both held, with the double-star region exercised across 997 pairs, so the residual going to zero was a statement about every branch and not just the ones this flow happened to favour.
+```cpp
+// after: evaluated from both states averaged together
+tmp = spds[2] * bx + 0.5 * (
+      (dstar_L.my * dstar_L.by + dstar_L.mz * dstar_L.bz) / dstar_L.rho
+    + (dstar_R.my * dstar_R.by + dstar_R.mz * dstar_R.bz) / dstar_R.rho
+);
+```
+
+I confirmed that every branch in the Riemann solver had been realised by at least one face in the problem, and also produced a flux that was symmetric under `(x, y) -> (-x, -y)`.
+
+> **Note:** the double-star state only exists when the transverse component of the magnetic field is non-zero, so this source of asymmetry could not have been detected in any purely-hydrodynamic problem.
 
 ### The EMF averaging
 
@@ -380,7 +359,7 @@ Averaging the EMF quadrants onto the edge sits later in the sequence, and that s
 ((emf_LB - emf_RT) + (emf_RB - emf_LT))    // after
 ```
 
-The reflection exchanges the bottom-left quadrant with the top-right, and the bottom-right with the top-left, so the terms combined first were not the terms that rotate onto each other.
+The reflection exchanges the bottom-left quadrant with the top-right, and the bottom-right with the top-left, so the terms combined first were not the terms that reflect onto each other.
 
 ### The reconstruction
 
@@ -393,7 +372,7 @@ q_x = wL * sL_x + wC * sC_x + wR * sR_x;      // before
 q_x = (wL * sL_x + wR * sR_x) + wC * sC_x;    // after
 ```
 
-The reflection exchanges the left and right stencils, so pairing them before the centre turns the difference between a point and its rotated partner into a commutation, which is exact. The second moment and the weight normalisation are the same shape and took the same treatment.
+The reflection exchanges the left and right stencils, so pairing them before the centre turns the difference between a point and its reflected partner into a commutation, which is exact. The second moment and the weight normalisation are the same shape and took the same treatment.
 
 One term in the same function needed something different, because it was not a grouping problem but an ordering one. The left-biased stencil was written outside-in while its right-biased sibling was written centre-out, so the two never matched term for term:
 
