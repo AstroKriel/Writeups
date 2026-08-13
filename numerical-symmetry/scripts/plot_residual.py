@@ -29,8 +29,9 @@ from jormi.ww_types import box_positions
 
 ## inputs and outputs
 ROOT_DIR: Path = Path(__file__).parents[1]
-SLICE_PATH: Path = ROOT_DIR / "datasets/current_density_magnitude-slice=x_2-index=0013194-amr_level=0.npz"
-FIGURE_PATH: Path = ROOT_DIR / "figures/orszag-tang-asymmetry.png"
+DATASET_PATH: Path = ROOT_DIR / "datasets/orszag_tang-ncells=1024-unsymmetric.npz"
+FIGURE_TAG: str = "residual"
+FIGURE_PATH: Path = ROOT_DIR / f"figures/{DATASET_PATH.stem}-{FIGURE_TAG}.png"
 
 ## plotting details
 AXIS_BOUNDS: plot_data.AxisBounds = ((-0.5, 0.5), (-0.5, 0.5))
@@ -52,23 +53,25 @@ RESIDUAL_LABEL: str = r"$\left| \nabla \times \vec{b} \right| - R_{180^\circ}\le
 
 def load_slice_view(
     *,
-    slice_path: Path,
-) -> NDArray[numpy.floating]:
-    """Load the current-density slice and return it indexed [row, col] for plotting."""
-    with numpy.load(slice_path) as npz_file:
+    dataset_path: Path,
+) -> tuple[NDArray[numpy.floating], float]:
+    """Load the current-density slice indexed [row, col] for plotting, with the simulation cell width."""
+    with numpy.load(dataset_path) as npz_file:
         j_magn_sarray = npz_file["sarray_2d"]
-    return plot_data.as_plot_view(
+        cell_width = float(npz_file["cell_width"])
+    slice_view = plot_data.as_plot_view(
         data_array=j_magn_sarray,
         data_format="xy",
     )
+    return slice_view, cell_width
 
 
 def compute_log10_scaled_slice(
     *,
     j_magn_sarray: NDArray[numpy.floating],
+    cell_width: float,
 ) -> NDArray[numpy.floating]:
     """Scale the current density by the cell width, then take its base-10 logarithm."""
-    cell_width = (AXIS_BOUNDS[0][1] - AXIS_BOUNDS[0][0]) / j_magn_sarray.shape[1]
     return numpy.log10(cell_width * j_magn_sarray)
 
 
@@ -92,6 +95,8 @@ def compute_symmetric_cbar_bounds(
             clip_percentile,
         ),
     )
+    if clip_value == 0.0:
+        clip_value = float(numpy.finfo(residual_sarray.dtype).eps)
     return (-clip_value, clip_value)
 
 
@@ -210,8 +215,11 @@ def main() -> None:
         directory=FIGURE_PATH.parent,
         verbose=False,
     )
-    j_magn_sarray = load_slice_view(slice_path=SLICE_PATH)
-    log10_j_magn_sarray = compute_log10_scaled_slice(j_magn_sarray=j_magn_sarray)
+    j_magn_sarray, cell_width = load_slice_view(dataset_path=DATASET_PATH)
+    log10_j_magn_sarray = compute_log10_scaled_slice(
+        j_magn_sarray=j_magn_sarray,
+        cell_width=cell_width,
+    )
     residual_sarray = compute_rot180_residual(j_magn_sarray=j_magn_sarray)
     fig, ax = manage_plots.create_figure(axis_shape=(5, 5))
     plot_split_panel(
