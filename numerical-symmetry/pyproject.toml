@@ -1,0 +1,11 @@
+[project]
+name = "numerical-symmetry"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = [
+    "jormi",
+    "numpy>=2.0",
+]
+
+[tool.uv.sources]
+jormi = { git = "https://github.com/AstroKriel/PythonHelpers.git" }
