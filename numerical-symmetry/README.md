@@ -161,7 +161,7 @@ update the cell-centred conserved quantities ---*
                                                 v
 ```
 
-Several of these operations can be run with different schemes, including the EMF compute and EMF averaging operations, and the reconstruction (i.e. interpolation) operations, where:
+Several of these operations can be run with different schemes, including the EMF compute and EMF averaging operations, and the reconstruction (i.e. interpolation) of quantities, with the following options:
 
 ```text
 order 1: piece-wise constant (PCM)
@@ -170,9 +170,9 @@ order 3: piece-wise parabolic (PPM)
 order 5: extrema-preserving piece-wise parabolic (PPM-EP)
 ```
 
-The order of each scheme sets how many neighbouring cells are used, with higher orders producing more accurate estimates in smooth flows. They achieve this through more arithmetic, and the more neighbours a scheme combines, the harder it becomes to group them in a symmetric way. The same argument extends to every part of the code that combines values from neighbouring cells.
+The order of each reconstruction scheme changes how many neighbouring cells are used in the calculation, with higher orders producing more accurate estimates (in smooth flows). They achieve this through more arithmetic, and the more neighbours a scheme combines, the harder it becomes to group them in a symmetric way.
 
-In total, many parts of the code could be the source of the asymmetry, so rather than reading through all of it, I opted to bisect the solver, checking whether `(x, y) -> (-x, -y)` was satisfied after each of these operations. Where an operation broke the symmetry, I dug deeper into it, swapping between schemes where alternatives were available to see which of them were affected.
+The same argument extends to every part of the code that combines values from neighbouring cells. In total, many parts of the code could be the source of the asymmetry, so rather than reading through all of it, I opted to bisect the solver, checking whether `(x, y) -> (-x, -y)` was satisfied after each of these operations. Where an operation broke the symmetry, I dug deeper into it, swapping between schemes where alternatives were available to see which of them were affected.
 
 ### Sweeping with different schemes
 
