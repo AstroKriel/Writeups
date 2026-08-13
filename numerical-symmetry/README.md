@@ -220,7 +220,7 @@ auto computeSymmetryResidual(
 ) -> SymmetryResidual
 {
     SymmetryResidual symmetry_residual;
-    // a cell-centred axis spans n_cells entries, a face-centred one spans n_cells + 1
+    // a cell-centred axis spans n_cells, a face-centred axis spans n_cells + 1
     for (int iz = 0; iz < n_cells[2] + is_face[2]; ++iz) {
         for (int iy = 0; iy < n_cells[1] + is_face[1]; ++iy) {
             for (int ix = 0; ix < n_cells[0] + is_face[0]; ++ix) {
@@ -280,7 +280,7 @@ struct SymmetricField
     std::optional<quokka::direction> component_dir; // empty for a scalar
 };
 
-auto checkSymmetricFields(
+auto areFieldsSymmetric(
     const std::vector<SymmetricField> &fields,
     const std::array<int, 3> &n_cells
 ) -> bool
@@ -348,13 +348,13 @@ void addSymmetricFields(
 }
 ```
 
-Moving the check from one operation to the next was then a matter of collecting different arrays rather than writing another check.
+Moving the `areFieldsSymmetric(...)` check from one part of the codebase to the next was then a matter of collecting different arrays rather than writing a new check.
 
 ## Restoring point reflection symmetry
 
-The bisection ended up highlighting three sources of symmetry breaking: one in the MHD Riemann solver, one in one of the two EMF averaging schemes, and one in the PPM-EP reconstruction scheme. As I show below, each was mathematically correct, but for the reasons we discussed at the start of this article, produced values at `(x, y)` that differ in the last bit from those at `(-x, -y)`.
+The bisection ended up highlighting three sources of symmetry breaking: one in the MHD Riemann solver, one in one of the two EMF averaging schemes, and one in the PPM-EP reconstruction scheme. As I show below, each source combined its terms in an order that, for the reasons I discussed at the start of this article, produced values at `(x, y)` that differed in the last bit from those at `(-x, -y)`.
 
-To keep the investigation tractable, I first bisected the solver using the lowest order reconstruction scheme (PCM), so that every operation downstream is handed exactly symmetric inputs. The first two sources of asymmetry came from following through with this setup, and the third and final source came from checking the corrected codebase against each of the other reconstruction schemes.
+To keep the investigation tractable, I first ran a pass with the lowest order schemes, to get a baseline, and then varied the schemes one family at a time: first the EMF averaging, then the EMF compute, and finally the reconstruction orders.
 
 ### The Riemann solver
 
