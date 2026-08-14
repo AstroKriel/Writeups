@@ -24,6 +24,7 @@ from numpy.typing import NDArray
 
 ## personal
 from jormi.ww_arrays import compute_array_stats
+from jormi.ww_arrays.mask_2d_arrays import DiagonalMasks2D
 from jormi.ww_io import manage_io, manage_log
 from jormi.ww_plots import (
     add_color,
@@ -106,23 +107,25 @@ class FigureGrid:
         *,
         row_slice: slice,
         col_slice: slice,
-        bounded_slice: BoundedSlice,
-        add_cbar: bool,
+        bounded_slice: BoundedSlice | None = None,
+        add_cbar: bool = False,
     ) -> manage_plots.PlotAxis:
         """
         Reserve `row_slice`, `col_slice` for a new axis, and plot `bounded_slice` onto it.
 
+        Passing no `bounded_slice` reserves a bare axis, for callers that draw onto it themselves.
         Raises `ValueError` if any cell in that zoom_region has already been claimed by a prior call.
         """
         if self.claimed[row_slice, col_slice].any():
             raise ValueError(f"grid zoom_region rows={row_slice}, cols={col_slice} is already claimed.")
         self.claimed[row_slice, col_slice] = True
         ax = self.fig.add_subplot(self.grid_spec[row_slice, col_slice])
-        plot_sarray_2d(
-            ax=ax,
-            bounded_slice=bounded_slice,
-            add_cbar=add_cbar,
-        )
+        if bounded_slice is not None:
+            plot_sarray_2d(
+                ax=ax,
+                bounded_slice=bounded_slice,
+                add_cbar=add_cbar,
+            )
         return ax
 
 
@@ -164,23 +167,42 @@ CURRENT_DENSITY_PALETTE_RANGE: tuple[float, float] = (0.0, 1.0)
 CURRENT_DENSITY_CBAR_BOUNDS: tuple[float, float] = (-3.1, -0.5)
 CURRENT_DENSITY_LABEL: str = r"$\log_{10} \left( \Delta x \, |\nabla \times \vec{b}| \right)$"
 
+RESIDUAL_PALETTE_NAME: str = "cmr.prinsenvlag"
+RESIDUAL_PALETTE_RANGE: tuple[float, float] = (0.0, 1.0)
+RESIDUAL_CBAR_BOUNDS: tuple[float, float] = (-1.1e-6, 1.1e-6)
+RESIDUAL_LABEL: str = r"$\left| \nabla \times \vec{b} \right| - R_{180^\circ}\left(\left| \nabla \times \vec{b} \right|\right)$"
+
 ##
 ## === HELPER FUNCTIONS
 ##
 
 
-def load_bounded_slice(
+def load_bounded_slices(
     *,
     dataset_path: Path,
-) -> BoundedSlice:
-    """Load the full-domain slice, scaled by the simulation cell width and log10-scaled."""
+) -> tuple[BoundedSlice, BoundedSlice]:
+    """Load the full-domain slice as (log10 cell-width-scaled current density, rot180 residual)."""
     with numpy.load(dataset_path) as npz_file:
         j_magn_sarray = npz_file["sarray_2d"]
         cell_width = float(npz_file["cell_width"])
-    return BoundedSlice(
+    log10_slice = BoundedSlice(
         sarray_2d=compute_array_stats.compute_safe_log10(cell_width * numpy.abs(j_magn_sarray)),
         axis_bounds=AXIS_BOUNDS,
     )
+    residual_slice = BoundedSlice(
+        sarray_2d=j_magn_sarray - j_magn_sarray[::-1, ::-1],
+        axis_bounds=AXIS_BOUNDS,
+    )
+    return log10_slice, residual_slice
+
+
+def mask_slice(
+    *,
+    sarray: NDArray[numpy.floating],
+    mask: NDArray[numpy.bool],
+) -> NDArray[numpy.floating]:
+    """Blank out every cell outside `mask`, so the masked region renders transparent."""
+    return numpy.where(mask, sarray, numpy.nan)
 
 
 def crop_to_region(
@@ -261,6 +283,88 @@ def plot_sarray_2d(
         )
 
 
+def plot_split_main_panel(
+    *,
+    ax: manage_plots.PlotAxis,
+    log10_slice: BoundedSlice,
+    residual_slice: BoundedSlice,
+) -> None:
+    """Draw the rot180 residual in the upper-left triangle and the current density in the lower-right."""
+    num_cells_x, num_cells_y = log10_slice.sarray_2d.shape
+    residual_mask = DiagonalMasks2D.get_mask_above_main_diagonal(
+        num_rows=num_cells_x,
+        num_cols=num_cells_y,
+    )
+    current_density_mask = DiagonalMasks2D.get_mask_below_main_diagonal(
+        num_rows=num_cells_x,
+        num_cols=num_cells_y,
+    )
+    residual_palette_config = add_color.DivergingConfig(
+        mid_value=0.0,
+        palette_name=RESIDUAL_PALETTE_NAME,
+        palette_range=RESIDUAL_PALETTE_RANGE,
+    )
+    current_density_palette_config = add_color.SequentialConfig(
+        palette_name=CURRENT_DENSITY_PALETTE_NAME,
+        palette_range=CURRENT_DENSITY_PALETTE_RANGE,
+    )
+    plot_data.plot_2d_array(
+        ax=ax,
+        array_2d=mask_slice(
+            sarray=numpy.clip(residual_slice.sarray_2d, *RESIDUAL_CBAR_BOUNDS),
+            mask=residual_mask,
+        ),
+        data_format="xy",
+        axis_bounds=residual_slice.axis_bounds,
+        cbar_bounds=RESIDUAL_CBAR_BOUNDS,
+        palette_config=residual_palette_config,
+        add_cbar=False,
+    )
+    plot_data.plot_2d_array(
+        ax=ax,
+        array_2d=mask_slice(
+            sarray=numpy.clip(log10_slice.sarray_2d, *CURRENT_DENSITY_CBAR_BOUNDS),
+            mask=current_density_mask,
+        ),
+        data_format="xy",
+        axis_bounds=log10_slice.axis_bounds,
+        cbar_bounds=CURRENT_DENSITY_CBAR_BOUNDS,
+        palette_config=current_density_palette_config,
+        add_cbar=False,
+    )
+    add_color.add_colorbar(
+        ax=ax,
+        palette=add_color.make_palette(
+            config=residual_palette_config,
+            value_range=RESIDUAL_CBAR_BOUNDS,
+        ),
+        label=RESIDUAL_LABEL,
+        cbar_side="top",
+        cbar_thickness=CBAR_THICKNESS,
+        label_size=24,
+        label_pad=18.0,
+    )
+    add_color.add_colorbar(
+        ax=ax,
+        palette=add_color.make_palette(
+            config=current_density_palette_config,
+            value_range=CURRENT_DENSITY_CBAR_BOUNDS,
+        ),
+        label=CURRENT_DENSITY_LABEL,
+        cbar_side="bottom",
+        cbar_thickness=CBAR_THICKNESS,
+        label_size=24,
+        label_pad=18.0,
+    )
+    ax.plot(
+        [AXIS_BOUNDS[0][0], AXIS_BOUNDS[0][1]],
+        [AXIS_BOUNDS[1][0], AXIS_BOUNDS[1][1]],
+        color="black",
+        linestyle=":",
+        linewidth=0.75,
+    )
+
+
 def format_main_ticks_x(
     tick_value: float,
     _tick_position: int,
@@ -319,7 +423,8 @@ def configure_zoomin_ticks(
 
 def plot_structures(
     *,
-    bounded_slice: BoundedSlice,
+    log10_slice: BoundedSlice,
+    residual_slice: BoundedSlice,
 ) -> mpl_Figure:
     num_zoomin_rows = len(ZOOM_REGIONS)
     num_zoomin_cols = 1
@@ -327,7 +432,7 @@ def plot_structures(
     num_main_cols = num_main_rows
     num_rows = num_main_rows
     num_cols = num_main_cols + num_zoomin_cols
-    cell_size_inches = 3.5
+    cell_size_inches = 3.0
     fig_grid = FigureGrid(
         num_rows=num_rows,
         num_cols=num_cols,
@@ -339,13 +444,16 @@ def plot_structures(
     main_ax = fig_grid.plot(
         row_slice=slice(0, num_main_rows),
         col_slice=slice(0, num_main_cols),
-        bounded_slice=bounded_slice,
-        add_cbar=True,
+    )
+    plot_split_main_panel(
+        ax=main_ax,
+        log10_slice=log10_slice,
+        residual_slice=residual_slice,
     )
     configure_main_ticks(ax=main_ax)
     for region_index, zoom_region in enumerate(ZOOM_REGIONS):
         cropped_slice = crop_to_region(
-            bounded_slice=bounded_slice,
+            bounded_slice=log10_slice,
             zoom_region=zoom_region,
         )
         zoom_ax = fig_grid.plot(
@@ -378,8 +486,11 @@ def main() -> None:
         directory=FIGURE_PATH.parent,
         verbose=False,
     )
-    bounded_slice = load_bounded_slice(dataset_path=DATASET_PATH)
-    fig = plot_structures(bounded_slice=bounded_slice)
+    log10_slice, residual_slice = load_bounded_slices(dataset_path=DATASET_PATH)
+    fig = plot_structures(
+        log10_slice=log10_slice,
+        residual_slice=residual_slice,
+    )
     manage_plots.save_figure(
         fig=fig,
         fig_path=FIGURE_PATH,

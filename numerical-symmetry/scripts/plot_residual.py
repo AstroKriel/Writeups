@@ -221,7 +221,7 @@ def main() -> None:
         cell_width=cell_width,
     )
     residual_sarray = compute_rot180_residual(j_magn_sarray=j_magn_sarray)
-    fig, ax = manage_plots.create_figure(axis_shape=(5, 5))
+    fig, ax = manage_plots.create_figure(axis_shape=(5, 5), fig_scale=1.1)
     plot_split_panel(
         ax=ax,
         log10_j_magn_sarray=log10_j_magn_sarray,
