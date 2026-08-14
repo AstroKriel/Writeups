@@ -5,7 +5,7 @@ date_updated: 2026-08-14
 draft: false
 ---
 
-Quokka is an astrophysical simulation code that targets flows spanning a wide range of scales and regimes in galaxies. To support this, I extended its hydrodynamic solvers to magnetohydrodynamics (MHD) by adding a series of schemes that only introduce numerical dissipation where it is needed to stabilise the solution against shocks. In doing so, I found that symmetric test problems did not stay symmetric: expressions whose evaluation order rounds symmetric inputs to different values seeded differences in the last bit of a floating-point number, and with little dissipation to damp them, those differences grew. This article documents how I tracked down and fixed these sources of asymmetry, and what diagnostic workflow proved productive.
+Quokka is an astrophysical simulation code that targets flows spanning a wide range of scales and regimes in galaxies. To support this, I extended its hydrodynamic solvers to magnetohydrodynamics (MHD) by adding a series of schemes that only introduce numerical dissipation where it is needed to stabilise the solution against shocks. In doing so, I found that test problems with point-reflection symmetry did not stay symmetric: expressions whose evaluation order rounds symmetric inputs to different values seeded differences in the last bit of a floating-point number, and with little dissipation to damp them, those differences grew. This article documents how I tracked down and fixed these sources of asymmetry, and what diagnostic workflow proved productive.
 
 ## Algebraic patterns that introduce bit-level differences
 
@@ -81,7 +81,7 @@ The two expressions for summing `a` and `b` land on opposite sides of the roundi
 
 The test problem that led to this hunt was the Orszag-Tang vortex, whose flow is set up to be symmetric under the point reflection `(x, y) -> (-x, -y)`. On a domain with `x, y` in `[-L/2, L/2]`, the dynamics in one corner should be an exact reflection of the dynamics in the opposite corner, and while I found that this was true for most of the domain, it was not true for all of it.
 
-To see what point reflection symmetry requires, consider a `value` computed from `y` evaluated at `x-dx`, `x`, and `x+dx`:
+To see what point-reflection symmetry requires, consider a `value` computed from `y` evaluated at `x-dx`, `x`, and `x+dx`:
 
 ```text
             x-dx         x          x+dx
@@ -118,7 +118,7 @@ At every resolution I tested, bit-level symmetry broke once sharp gradients form
 
 To answer whether asymmetry was introduced by the MHD solver, or was already present in the existing hydrodynamic solvers, I ran the Liska-Wendroff implosion problem with both solvers (setting magnetic fields to zero in the MHD run). The implosion only evolves correctly if the solver preserves the problem's symmetry, and both runs did. Unfortunately, though, while the premise was right, I did not appreciate at the time that this test did not exercise the right symmetry: the implosion is centred on a corner of the domain, so the problem is mirror-symmetric about the domain diagonal, `(x, y) -> (y, x)`, rather than point-symmetric about the centre, `(x, y) -> (-x, -y)`.
 
-Later I realised that one of the sources of point reflection asymmetry was in the highest-order reconstruction scheme, which a pure hydrodynamic problem could have exposed. Though, such a problem would need the symmetry `(x, y) -> (-x, -y)`, and a flow with non-monotonic structure, since the limiter only engages where the reconstruction stops being monotone, and that is the branch the defect sat in. The implosion test would have satisfied both criteria if the converging point were shifted from the domain corner to its centre, as would a centred, non-advecting vortex.
+Later I realised that one of the sources of point-reflection asymmetry was in the highest-order reconstruction scheme, which a pure hydrodynamic problem could have exposed. Though, such a problem would need the symmetry `(x, y) -> (-x, -y)`, and a flow with non-monotonic structure, since the limiter only engages where the reconstruction stops being monotone, and that is the branch the defect sat in. The implosion test would have satisfied both criteria if the converging point were shifted from the domain corner to its centre, as would a centred, non-advecting vortex.
 
 ### Studying the problematic regime directly
 
@@ -204,7 +204,7 @@ where `is_face` was necessary, since cell interfaces reflect to a different inde
 |-----|-----|-----x-----|
 ```
 
-The point reflection symmetry of a field is checked as follows:
+The point-reflection symmetry of a field is checked as follows:
 
 ```cpp
 struct SymmetryResidual
@@ -321,7 +321,7 @@ void addSymmetricFields(
 
 Moving the `areFieldsSymmetric(...)` check from one part of the codebase to the next was then a matter of collecting a different set of fields, and did not require writing new validation logic.
 
-## Restoring point reflection symmetry
+## Restoring point-reflection symmetry
 
 The bisection ended up highlighting three sources of symmetry breaking: one in the MHD Riemann solver, one in one of the two EMF averaging schemes, and one in the PPM-EP reconstruction scheme. As I show below, each source combined its terms in an order that, for the reasons I discussed at the start of this article, produced values at `(x, y)` that differed in the last bit from those at `(-x, -y)`. To keep the investigation tractable, though, I first ran a pass with the lowest order schemes, to get a baseline, and then varied the schemes one family at a time: first the EMF averaging, then the EMF compute, and finally the reconstruction orders. Where the code does not group terms explicitly, I use `->` below to show the grouping that C++ resolves (i.e. compiles) them to.
 
@@ -399,7 +399,7 @@ sR_x = (-1.5 * q[i] + 2.0 * q[i+1]) - 0.5 * q[i+2]
 
 ## Symmetry at production resolution
 
-The payoff of the discipline this bisection required is that the departure from point reflection symmetry in the Orszag-Tang vortex is now not merely small, but zero all the way down to the last bit. With this, the simulation at production resolution looks like:
+The payoff of the discipline this bisection required is that the departure from point-reflection symmetry in the Orszag-Tang vortex is now not merely small, but zero all the way down to the last bit. With this, the simulation at production resolution looks like:
 
 ![Current density in the Orszag-Tang vortex at t=0.85, run with 8192^2 cells and all fixes in place. The lower-right half shows the field; the upper-left shows its departure from point-reflection symmetry, which is zero everywhere](figures/orszag_tang-ncells=8192-symmetric-zoomins.png)
 
