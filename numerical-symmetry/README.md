@@ -44,7 +44,7 @@ which is at most `2^-n_coefficient`, regardless of their magnitudes.
 | `std::float64_t` | 64 | 52 | 11 | 2.2e-16 | 2e-308 to 2e308 |
 | `std::float128_t` | 128 | 112 | 15 | 1.9e-34 | 3e-4932 to 1e4932 |
 
-> **Note:** the C++23 precision types are recent names in the standard library for formats that IEEE 754 defined in 1985. The older built-in keywords `float` and `double` are still available, and (in practice) store the same formats as `std::float32_t` and `std::float64_t`, respectively.
+> **Note:** the [C++23 precision types](https://en.cppreference.com/w/cpp/types/floating-point) are recent names in the standard library for formats that IEEE 754 defined in 1985. The older built-in keywords `float` and `double` are still available, and (in practice) store the same formats as `std::float32_t` and `std::float64_t`, respectively.
 
 With this, it is important to realise that rounding not only affects how values are stored, but also the result of evaluating expressions, since intermediate values also need to be represented with the same finite precision. When an operation produces a value that cannot be represented exactly, it rounds to the nearest representation.
 
@@ -323,7 +323,7 @@ Moving the `areFieldsSymmetric(...)` check from one part of the codebase to the 
 
 ## Restoring point-reflection symmetry
 
-The bisection ended up highlighting three sources of symmetry breaking: one in the MHD Riemann solver, one in one of the two EMF averaging schemes, and one in the PPM-EP reconstruction scheme. As I show below, each source combined its terms in an order that, for the reasons I discussed at the start of this article, produced values at `(x, y)` that differed in the last bit from those at `(-x, -y)`. To keep the investigation tractable, though, I first ran a pass with the lowest order schemes, to get a baseline, and then varied the schemes one family at a time: first the EMF averaging, then the EMF compute, and finally the reconstruction orders. Where the code does not group terms explicitly, I use `->` below to show the grouping that C++ resolves (i.e. compiles) them to.
+The bisection ended up highlighting three sources of symmetry breaking: one in the MHD Riemann solver, one in one of the two EMF averaging schemes, and one in the PPM-EP reconstruction scheme. As I show below, each source combined its terms in an order that, for the reasons I discussed at the start of this article, produced values at `(x, y)` that differed in the last bit from those at `(-x, -y)`. To keep the investigation tractable, though, I first ran a pass with the lowest order schemes, to get a baseline, and then varied the schemes one family at a time: first the EMF averaging, then the EMF compute, and finally the reconstruction orders. Where the code does not group terms explicitly, I use `->` below to show the grouping that C++ resolves (i.e. compiles) them to, since `+` and `-` are [left-associative](https://en.cppreference.com/w/cpp/language/operator_precedence).
 
 ### The Riemann solver
 
