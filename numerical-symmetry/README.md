@@ -1,8 +1,8 @@
 ---
 title: Hunting down sources of bitwise asymmetry
 date_created: 2026-08-10
-date_updated: 2026-08-10
-draft: true
+date_updated: 2026-08-14
+draft: false
 ---
 
 Quokka is an astrophysical simulation code that targets flows spanning a wide range of scales and regimes in galaxies. To support this, I extended its hydrodynamic solvers to magnetohydrodynamics (MHD) by adding a series of schemes that only introduce numerical dissipation where it is needed to stabilise the solution against shocks. In doing so, I found that symmetric test problems did not stay symmetric: expressions whose evaluation order rounds symmetric inputs to different values seeded differences in the last bit of a floating-point number, and with little dissipation to damp them, those differences grew. This article documents how I tracked down and fixed these sources of asymmetry, and what diagnostic workflow proved productive.
