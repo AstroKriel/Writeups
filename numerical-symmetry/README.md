@@ -112,7 +112,7 @@ While perfect symmetry in a turbulent, non-linear flow is quite an artificial sc
 
 ![Current density in the Orszag-Tang vortex at t=0.85, run with 1024^2 cells, alongside its departure from point-reflection symmetry](figures/orszag_tang-ncells=1024-unsymmetric-residual.png)
 
-At every resolution I tested, bit-level symmetry broke once sharp gradients formed, for example in the 1024^2 resolution simulation shown in the figure above. On coarser grids the asymmetry stayed small enough to leave the dynamics largely unaffected, but at production scale the seeds were amplified by the tearing instabilities that the higher resolution resolves. Asymmetry therefore had to be fixed at the source, rather than suppressed by adding dissipation to the scheme, which would degrade its accuracy. Fleischmann, Adami and Adams (2019) argue that asymmetry of this kind is an issue in floating-point arithmetic rather than a property of the scheme. I drew on their paper repeatedly through this investigation, and it is really worth a read!
+At every resolution I tested, bit-level symmetry broke once sharp gradients formed, for example in the 1024^2 resolution simulation shown in the figure above. On coarser grids the asymmetry stayed small enough to leave the dynamics largely unaffected, but at production scale the seeds were amplified by the tearing instabilities that the higher resolution resolves. Asymmetry therefore had to be fixed at the source, rather than suppressed by adding dissipation to the scheme, which would degrade its accuracy. [Fleischmann, Adami and Adams (2019)](https://doi.org/10.1016/j.compfluid.2019.04.004) argue that asymmetry of this kind is an issue in floating-point arithmetic rather than a property of the scheme. I drew on their paper repeatedly through this investigation, and it is really worth a read!
 
 ### Bisecting the physics
 
@@ -407,4 +407,6 @@ The payoff of the discipline this bisection required is that the departure from 
 
 ## Further reading
 
-- Fleischmann, N., Adami, S., and Adams, N. A. (2019). Numerical symmetry-preserving techniques for low-dissipation shock-capturing schemes. *Computers and Fluids* 189, 94-107.
+- Fleischmann, N., Adami, S., and Adams, N. A. (2019). [Numerical symmetry-preserving techniques for low-dissipation shock-capturing schemes](https://doi.org/10.1016/j.compfluid.2019.04.004). *Computers and Fluids* 189, 94-107. ([open access copy](https://mediatum.ub.tum.de/doc/1506739/469086.pdf))
+- cppreference. [C++ operator precedence](https://en.cppreference.com/w/cpp/language/operator_precedence), for the left-to-right associativity of `+` and `-` that the `->` expansions rely on.
+- cppreference. [Fixed width floating-point types](https://en.cppreference.com/w/cpp/types/floating-point), for the C++23 names used in the precision table.
