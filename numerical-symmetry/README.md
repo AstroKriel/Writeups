@@ -139,7 +139,7 @@ where I ran with `n_sheet = 1` and `n_cells = 64` on my local machine. Since the
 
 ### Bisecting the solver
 
-Quokka adopts a second order Runge-Kutta time integrator, where both stages perform the same sequence of operations. Since the source of asymmetry first acts in the first stage, I disabled the second, which leaves a forward Euler integration that runs the following sequence once per time step:
+Quokka adopts a second order Runge-Kutta (RK) time integrator, where both stages perform the same sequence of operations. Since the source of asymmetry first acts in the first stage, I disabled the second, which leaves a forward Euler integration that runs the following sequence once per time step:
 
 ```text
         operations in a single RK stage:             available schemes:
@@ -169,7 +169,7 @@ The order of each reconstruction scheme:
 order 1: piece-wise constant (PCM)
 order 2: piece-wise linear (PLM)
 order 3: piece-wise parabolic (PPM)
-order 5: extrema-preserving piece-wise parabolic (PPM-EP)
+order 5: extremum-preserving piece-wise parabolic (PPM-EP)
 ```
 
 changes how many neighbouring cells are used in the calculation, with higher orders producing more accurate estimates (in smooth flows). They achieve this through more arithmetic, but the more neighbours a scheme combines, the harder it becomes to group them in a symmetric way. The lower orders are therefore useful as a control, since they combine so few terms that there is little opportunity for the grouping to break the simulation's symmetry.
@@ -323,26 +323,24 @@ Moving the `areFieldsSymmetric(...)` check from one part of the codebase to the 
 
 ## Restoring point reflection symmetry
 
-The bisection ended up highlighting three sources of symmetry breaking: one in the MHD Riemann solver, one in one of the two EMF averaging schemes, and one in the PPM-EP reconstruction scheme. As I show below, each source combined its terms in an order that, for the reasons I discussed at the start of this article, produced values at `(x, y)` that differed in the last bit from those at `(-x, -y)`.
-
-To keep the investigation tractable, I first ran a pass with the lowest order schemes, to get a baseline, and then varied the schemes one family at a time: first the EMF averaging, then the EMF compute, and finally the reconstruction orders.
+The bisection ended up highlighting three sources of symmetry breaking: one in the MHD Riemann solver, one in one of the two EMF averaging schemes, and one in the PPM-EP reconstruction scheme. As I show below, each source combined its terms in an order that, for the reasons I discussed at the start of this article, produced values at `(x, y)` that differed in the last bit from those at `(-x, -y)`. To keep the investigation tractable, though, I first ran a pass with the lowest order schemes, to get a baseline, and then varied the schemes one family at a time: first the EMF averaging, then the EMF compute, and finally the reconstruction orders. Where the code does not group terms explicitly, I use `->` below to show the grouping that C++ resolves (i.e. compiles) them to.
 
 ### The Riemann solver
 
 Bisecting the solver with the lowest order schemes, against the problem setup I introduced above, revealed that the Riemann solver seeded asymmetry at some cell faces but not others. Since the break was localised, it could not sit in the shared arithmetic that every face evaluated, but had to be confined to a branch of the Riemann solver that only some faces took. Recording which branch each face took, alongside the branch taken by its partner, revealed that the source was in the branch associated with the double-star state, where
 ```cpp
 // before: evaluated from the left state only
-tmp = spds[2] * bx + (dstar_L.my * dstar_L.by + dstar_L.mz * dstar_L.bz) / dstar_L.rho;
+(dstar_L.my * dstar_L.by + dstar_L.mz * dstar_L.bz) / dstar_L.rho
 ```
 
 was constructed purely from the left state quantities, which introduced a directional bias that does not respect `(x, y) -> (-x, -y)` symmetry. The fix was to remove this bias with:
 
 ```cpp
 // after: evaluated from both states averaged together
-tmp = spds[2] * bx + 0.5 * (
+0.5 * (
       (dstar_L.my * dstar_L.by + dstar_L.mz * dstar_L.bz) / dstar_L.rho
     + (dstar_R.my * dstar_R.by + dstar_R.mz * dstar_R.bz) / dstar_R.rho
-);
+)
 ```
 
 I confirmed that every branch in the Riemann solver had been realised by at least one face in the problem, and also produced a flux that was symmetric under `(x, y) -> (-x, -y)`.
@@ -351,36 +349,61 @@ I confirmed that every branch in the Riemann solver had been realised by at leas
 
 ### The EMF averaging
 
-Averaging the EMF quadrants onto the edge sits later in the sequence, and that source came out of checking between operations rather than from swapping schemes. The reconstructed states were exactly symmetric, and so were the four EMF quadrants at each edge, but the averaged EMF was not, which left a single function.
+After the Riemann solver was fixed, bisecting revealed that every EMF compute scheme preserved `(x, y) -> (-x, -y)`, but one of the two averaging schemes did not. It turns out that the culprit was a multi-term expression with no explicit grouping, so the compiler evaluated it left to right:
 
 ```cpp
-(emf_LB - emf_LT + emf_RB - emf_RT)        // before
-((emf_LB - emf_RT) + (emf_RB - emf_LT))    // after
+// before
+emf_LB - emf_LT + emf_RB - emf_RT -> ((emf_LB - emf_LT) + emf_RB) - emf_RT
 ```
 
-The reflection exchanges the bottom-left quadrant with the top-right, and the bottom-right with the top-left, so the terms combined first were not the terms that reflect onto each other.
+Under `(x, y) -> (-x, -y)` reflection, the left-bottom (LB) quadrant pairs with the right-top (RT), and the right-bottom (RB) with the left-top (LT), so the fix is to group them that way:
+
+```cpp
+// after
+(emf_LB - emf_RT) + (emf_RB - emf_LT)
+```
 
 ### The reconstruction
 
-With both of those fixed, the sequence held its symmetry at first order from end to end, which says nothing about the reconstruction, since at that order it barely computes anything. Turning the order back up is what exposed the third source, in the reconstruction of cell-centred quantities onto the faces. Here swapping schemes was enough on its own: running the order ladder on a smooth vortex rather than on the current sheets keeps the limiters out of the way, so the orders differ in only one code path, and the result separated cleanly, with the lower orders holding the symmetry exactly and only the highest breaking it.
-
-That path computes a weighted sum over three candidate stencils, left to right:
+Following both fixes described above, `(x, y) -> (-x, -y)` was successfully preserved throughout the full RK update when PCM reconstruction was used. All of the higher-order reconstruction schemes, except for PPM-EP, also preserved this same symmetry. That left PPM-EP to account for, where values at every cell's interfaces are reconstructed from a 5-point stencil, with the extremum-preserving limiter engaging wherever that reconstruction stops being monotonic. When it engages, the scheme falls back to a WENO stencil weighting, which repairs clipping that would otherwise flatten an extremum. To determine whether the weighting or the limiter was at fault, I forced the condition guarding the weighting to `false` so that it was always skipped, leaving the limiter's clipping to apply. Doing so restored `(x, y) -> (-x, -y)` symmetry, and isolated the fault to the weighting. Working through the expressions inside it led me to the weighted sum of the three stencil estimates:
 
 ```cpp
-q_x = wL * sL_x + wC * sC_x + wR * sR_x;      // before
-q_x = (wL * sL_x + wR * sR_x) + wC * sC_x;    // after
+// before
+wL * sL_x + wC * sC_x + wR * sR_x -> (wL * sL_x + wC * sC_x) + wR * sR_x
 ```
 
-The reflection exchanges the left and right stencils, so pairing them before the centre turns the difference between a point and its reflected partner into a commutation, which is exact. The second moment and the weight normalisation are the same shape and took the same treatment.
-
-One term in the same function needed something different, because it was not a grouping problem but an ordering one. The left-biased stencil was written outside-in while its right-biased sibling was written centre-out, so the two never matched term for term:
+Under `(x, y) -> (-x, -y)` reflection, the left stencil (L) pairs with the right (R), and the centre (C) with itself, so the fix was to group them that way:
 
 ```cpp
-sL_x = -2.0 * q[i-1] + 0.5 * q[i-2] + 1.5 * q[i];   // before
-sL_x =  1.5 * q[i] - 2.0 * q[i-1] + 0.5 * q[i-2];   // after, matching sR_x term for term
+// after
+(wL * sL_x + wR * sR_x) + wC * sC_x
 ```
 
-![Current density in the Orszag-Tang vortex at t=0.85, run with 1024^2 cells, alongside its departure from point-reflection symmetry](figures/orszag_tang-ncells=8192-symmetric-zoomins.png)
+There were also three more expressions with this same directional bias, and each was fixed with the same grouping order.
+
+Two other sources of asymmetry needed a different fix, though, because the symmetry breaking was coming from partner terms computed in a way that was inconsistent with one another:
+
+```cpp
+// before
+sL_x = -2.0 * q[i-1] + 0.5 * q[i-2] + 1.5 * q[i]   -> (-2.0 * q[i-1] + 0.5 * q[i-2]) + 1.5 * q[i]
+sR_x = -1.5 * q[i]   + 2.0 * q[i+1] - 0.5 * q[i+2] -> (-1.5 * q[i]   + 2.0 * q[i+1]) - 0.5 * q[i+2]
+```
+
+here `sL_x` combines `q[i-1]` with `q[i-2]` first, while `sR_x` combines `q[i]` with `q[i+1]`, and those two pairs are not reflections of each other under `(x, y) -> (-x, -y)`. The fix was to rewrite `sL_x` to run in the same direction as `sR_x` (and to make the grouping explicit):
+
+```cpp
+// after
+sL_x =  (1.5 * q[i] - 2.0 * q[i-1]) + 0.5 * q[i-2]
+sR_x = (-1.5 * q[i] + 2.0 * q[i+1]) - 0.5 * q[i+2]
+```
+
+## Symmetry at production resolution
+
+The payoff of the discipline this bisection required is that the departure from point reflection symmetry in the Orszag-Tang vortex is now not merely small, but zero all the way down to the last bit. With this, the simulation at production resolution looks like:
+
+![Current density in the Orszag-Tang vortex at t=0.85, run with 8192^2 cells and all fixes in place. The lower-right half shows the field; the upper-left shows its departure from point-reflection symmetry, which is zero everywhere](figures/orszag_tang-ncells=8192-symmetric-zoomins.png)
+
+> **Note:** with hindsight it is tempting to suggest that most of this effort could have been avoided by simply scouring the solver for unpaired sums. But many cases are actually harmless: some sit in expressions where a tolerance check absorbs the difference. By eye, then, there is no way to rank the expressions one might suspect, but bisecting makes every change one that the data demanded.
 
 ## Further reading
 
