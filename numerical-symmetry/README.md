@@ -5,7 +5,7 @@ date_updated: 2026-08-14
 draft: false
 ---
 
-While extending the hydrodynamic solver in the simulation code [Quokka](https://github.com/quokka-astro/quokka) to magnetohydrodynamics (MHD), I found that a validation test problem with point-reflection symmetry did not stay symmetric. This was not because the solver I had implemented was inaccurate, but instead because some expressions in it were asymmetrically seeding differences in the last bit of floating-point numbers. Now, bit-level symmetry was never a requirement for the astrophysical systems Quokka studies, but I was nevertheless keen to track down these sources of asymmetry. This article is an account of how I did this, and what diagnostic tools made this tractable.
+While extending the hydrodynamic solver in the simulation code [Quokka](https://github.com/quokka-astro/quokka) to magnetohydrodynamics (MHD), I found that a validation test with point-reflection symmetry did not evolve symmetrically. This was not because the solver I had implemented was inaccurate, but instead because some expressions in it were asymmetrically seeding differences in the last bit of floating-point numbers. Now, bit-level symmetry was never a requirement for any of the astrophysical systems that Quokka studies, but I was nevertheless keen to track down these sources. This article is an account of how I did so, and what diagnostic tools and workflows made this tractable.
 
 ## Algebraic patterns that introduce bit-level differences
 
@@ -35,7 +35,7 @@ which remains constant for values with the same `v_exponent`, but not between di
 delta[value] / abs[value] = 2^-n_coefficient / (1 + v_coefficient)
 ```
 
-which is at most `2^-n_coefficient`, regardless of their magnitudes.
+which is at most `2^-n_coefficient`.
 
 | Precision type | `n_bits` | `n_coefficient` | `n_exponent` | Largest relative difference between representable values | `abs[value]` range |
 |---|---|---|---|---|---|
@@ -46,26 +46,24 @@ which is at most `2^-n_coefficient`, regardless of their magnitudes.
 
 > **Note:** the [C++23 precision types](https://en.cppreference.com/w/cpp/types/floating-point) are recent names in the standard library for formats that IEEE 754 defined in 1985. The older built-in keywords `float` and `double` are still available, and (in practice) store the same formats as `std::float32_t` and `std::float64_t`, respectively.
 
-With this, it is important to realise that rounding not only affects how values are stored, but also the result of evaluating expressions, since intermediate values also need to be represented with the same finite precision. When an operation produces a value that cannot be represented exactly, it rounds to the nearest representation.
-
-The rounding threshold is half that gap,
+With this, it is important to realise that rounding not only affects how values are stored, but also the results produced from evaluating expressions with multiple operations, since intermediate values themselves also need to be represented with the same finite precision. A change from an additive operator (i.e. `+` or `-`) will only be applied if it is large enough to be represented; the change needs to be larger than the rounding threshold of the value it is being applied to:
 
 ```text
 rounding threshold = delta[value] / 2
 ```
 
-so an operation that produces a change smaller than it will leave the value unchanged.
+so a change smaller than this leaves the value unchanged.
 
 ### Order of operation
 
-Numerical addition is not associative, and to see why, consider `std::float64_t` precision with `a = 1.0`, so that `delta[a] = 2^-52`, and `b = 3/8 * delta[a] = 3 * 2^-55`:
+Numerical addition is not associative, even though on paper addition is, and to see why, consider `std::float64_t` precision with `a = 1.0`, where `delta[a] = 2^-52`, and `b = 3/8 * delta[a] = 3 * 2^-55`:
 
 ```text
 (a + b) + b -> 1.0
 a + (b + b) -> 1.0000000000000002
 ```
 
-Even though both orderings combine the same exactly representable values, they yield different results. This is because `b = 3/8 * delta[a]` is smaller than the rounding threshold, so `a + b` rounds back down to `a`. Combining the two small terms first gives `b + b = 3/4 * delta[a]`, which exceeds the rounding threshold, so the result reaches the next representable value:
+Even though both orderings combine the same exactly representable values, they yield different results. This is because `b = 3/8 * delta[a]` is smaller than the rounding threshold for `a`, so `a + b` rounds back down to `a`. Whereas `b + b = 3/4 * delta[a]` exceeds the rounding threshold, so `a + (b + b)` reaches the next representable value from `a`:
 
 ```text
 a = 1.0        rounding threshold           1.0000000000000002
@@ -75,11 +73,13 @@ a = 1.0        rounding threshold           1.0000000000000002
          rounds down                rounds up
 ```
 
-The two expressions for summing `a` and `b` land on opposite sides of the rounding threshold, and therefore yield results that differ by one bit.
+Since the two ways of summing `a` and `2 * b` land on opposite sides of the rounding threshold, they yield results that differ by one bit.
 
 ### Requirement for point-reflection symmetry
 
-The test problem that led to this hunt was the Orszag-Tang vortex, whose flow is set up to be symmetric under the point reflection `(x, y) -> (-x, -y)`. On a domain with `x, y` in `[-L/2, L/2]`, the dynamics in one corner should be an exact reflection of the dynamics in the opposite corner, and while I found that this was true for most of the domain, it was not true for all of it.
+The MHD solver I implemented in Quokka contains a large number of arithmetic expressions, and a subtle directional bias in the grouping of any one expression would be enough to seed (bit-level) asymmetries. In fact, the test problem that led to this hunt is particularly good at exposing any grouping like this, because the instability it develops at high resolution amplifies asymmetric differences. This problem was the Orszag-Tang vortex, which is set up on a domain `x, y` in `[-L/2, L/2]`, symmetric under the point reflection `(x, y) -> (-x, -y)`; the flow in one corner of the domain should then be an exact reflection of the flow in the opposite corner. While I found that this reflection remained bit-exact for most of the domain, there were a few regions where it did not (see for example the figure below).
+
+![Current density in the Orszag-Tang vortex at t=0.85, run with 1024^2 cells, alongside its departure from point-reflection symmetry](figures/orszag_tang-ncells=1024-unsymmetric-residual.png)
 
 To see what point-reflection symmetry requires, consider a `value` computed from `y` evaluated at `x-dx`, `x`, and `x+dx`:
 
@@ -108,17 +108,13 @@ The expressions for `value[x]` and `value[-x]` now differ only by the order of t
 
 ## Finding where symmetry breaks
 
-While perfect symmetry in a turbulent, non-linear flow is quite an artificial scenario, we are nevertheless free to explore it numerically. This is exactly the scenario that the Orszag-Tang vortex sets up: an initially smooth vortex is evolved into a state filled with tearing-unstable current sheets that spiral symmetrically around the domain centre.
-
-![Current density in the Orszag-Tang vortex at t=0.85, run with 1024^2 cells, alongside its departure from point-reflection symmetry](figures/orszag_tang-ncells=1024-unsymmetric-residual.png)
-
-At every resolution I tested, bit-level symmetry broke once sharp gradients formed, for example at the intermediate resolution of `1024^2` shown in the figure above. On coarser grids the asymmetry stayed small and did not noticeably affect the flow, but when I ran with production scale resolutions, I found that asymmetries became amplified by the tearing instabilities that the higher resolutions resolve. Asymmetry therefore had to be fixed at the source, rather than suppressed by adding dissipation to the scheme, which would degrade its accuracy. [Fleischmann, Adami and Adams (2019)](https://doi.org/10.1016/j.compfluid.2019.04.004) show that this kind of asymmetry is a general feature of low-dissipation schemes in floating-point arithmetic, and provide detailed worked examples that I frequently referred back to. I highly recommend it to anyone interested in the numerics of Godunov-based solvers!
+While perfect symmetry in a turbulent, non-linear flow is quite an artificial scenario, we are nevertheless free to explore it numerically. The Orszag-Tang vortex I introduced earlier begins with smooth initial conditions, and evolves into a state filled with tearing-unstable current sheets that spiral symmetrically around the domain centre. At every resolution I ran this problem with, bit-level symmetry broke once sufficiently sharp gradients formed, for example in the `1024^2` simulation shown in the figure above. On coarser grids the asymmetry stayed small and did not noticeably affect the flow, but when I ran with production scale resolutions, I found that asymmetries became amplified by the tearing instabilities that the higher resolutions resolve. Asymmetry therefore had to be fixed at the source, rather than suppressed by adding dissipation to the scheme, which would degrade its accuracy. [Fleischmann, Adami and Adams (2019)](https://doi.org/10.1016/j.compfluid.2019.04.004) show that this kind of asymmetry is a general feature of low-dissipation schemes in floating-point arithmetic, and provide detailed worked examples that I frequently referred back to. I highly recommend it to anyone interested in the numerics of Godunov-based solvers!
 
 ### Bisecting the physics
 
-To answer whether asymmetry was introduced by the MHD solver, or was already present in the existing hydrodynamic solvers, I ran the Liska-Wendroff implosion problem with both solvers (setting magnetic fields to zero in the MHD run). The implosion only evolves correctly if the solver preserves the problem's symmetry, and both runs did. Unfortunately, though, while the premise was right, I did not appreciate at the time that this test did not exercise the right symmetry: the implosion is centred on a corner of the domain, so the problem is mirror-symmetric about the domain diagonal, `(x, y) -> (y, x)`, rather than point-symmetric about the centre, `(x, y) -> (-x, -y)`.
+To answer whether asymmetry was introduced by the MHD solver, or if it was already present in the existing hydrodynamic solvers, I ran the Liska-Wendroff implosion problem with both solvers (setting magnetic fields to zero in the MHD run). The implosion only evolves correctly if the solver preserves the problem's symmetry, and both the hydrodynamic and MHD runs did. This, unfortunately, was because the test did not exercise the right symmetry: the implosion is centred on a corner of the domain, so the problem is mirror-symmetric about the domain diagonal, `(x, y) -> (y, x)`, rather than point-symmetric about the centre, `(x, y) -> (-x, -y)`.
 
-Later I realised that one of the sources of point-reflection asymmetry was in the highest-order reconstruction scheme, which a pure hydrodynamic problem could have exposed. Though, such a problem would need the symmetry `(x, y) -> (-x, -y)`, and a flow with non-monotonic structure, since the limiter only engages where the reconstruction stops being monotone, and that is the branch the defect sat in. The implosion test would have satisfied both criteria if the converging point were shifted from the domain corner to its centre, as would a centred, non-advecting vortex.
+I later realised that one of the sources of point-reflection asymmetry was in the highest-order reconstruction scheme, which a pure hydrodynamic problem could have exposed. Though such a problem would need the symmetry `(x, y) -> (-x, -y)`, and a flow with non-monotonic structure, since the limiter only engages where the reconstruction stops being monotonic, and that is the branch the defect sat in. The implosion test would have satisfied both criteria if the converging point were shifted from the domain corner to its centre, as would a centred, non-advecting vortex.
 
 ### Studying the problematic regime directly
 
@@ -354,7 +350,7 @@ Under `(x, y) -> (-x, -y)` reflection, the left-bottom (LB) quadrant pairs with 
 
 ### The Riemann solver
 
-With the EMF averaging fixed, repeating the simulation showed that the conserved states remained bit exact for a number of time steps, only breaking on the sixth. Probing the fluxes returned by the Riemann solver showed that they were already asymmetric on the second time step, but those bit-level differences did not propagate to the conserved quantities, because they were smaller than the rounding threshold of the quantity they were combined with.
+With the EMF averaging fixed, I ran the simulation again, and this time found that the conserved states remained bit-exact for quite a few time steps, only breaking on the sixth. Probing the fluxes returned by the Riemann solver showed that they were already asymmetric on the second time step, but those bit-level differences did not propagate to the conserved quantities, because they were smaller than the rounding threshold of the quantity they were combined with.
 
 The asymmetry in the Riemann fluxes only appeared in some parts of the flow, which ruled out arithmetic common to every face, and instead pointed to arithmetic gated behind a branch for a particular dynamical regime. Recording which branch each face took, alongside the branch taken by its partner, revealed that the source was in the branch associated with the double-star state, where
 ```cpp
@@ -412,11 +408,13 @@ sR_x = (-1.5 * q[i] + 2.0 * q[i+1]) - 0.5 * q[i+2]
 
 ## Symmetry at production resolution
 
-The payoff of the discipline this bisection required is that the departure from point-reflection symmetry in the Orszag-Tang vortex is now not merely small, but zero all the way down to the last bit. With this, the simulation at production resolution looks like:
+The payoff of the discipline that this investigation required is that the Orszag-Tang vortex, when run at `8192^2`, now looks like:
 
 ![Current density in the Orszag-Tang vortex at t=0.85, run with 8192^2 cells and all fixes in place. The lower-right half shows the field; the upper-left shows its departure from point-reflection symmetry, which is zero everywhere](figures/orszag_tang-ncells=8192-symmetric-zoomins.png)
 
-> **Note:** with hindsight it is tempting to suggest that most of this effort could have been avoided by simply scouring the solver for unpaired sums. But many cases are actually harmless: some sit in expressions where a tolerance check absorbs the difference. By eye, then, there is no way to rank the expressions one might suspect, but bisecting makes every change one that the data demanded.
+where point-reflection symmetry is now not simply preserved to within floating-point round-off, but exactly, down to the last bit.
+
+> **Note:** with hindsight it is tempting to suggest that most of this effort could have been avoided by simply scouring the solver for unpaired sums. But symmetry is only one property that numerical arithmetic has to satisfy; numerical stability also needs to be considered, and it is more important. Regrouping expressions blindly, therefore, risks losing it. Bisecting in the way described in this article makes sure that every change is one that the data actually demanded.
 
 ## Further reading
 
