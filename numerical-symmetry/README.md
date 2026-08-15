@@ -207,6 +207,7 @@ where `is_face` was necessary, since cell interfaces reflect to a different inde
 The point-reflection symmetry of a field is checked as follows:
 
 ```cpp
+/// Measured departure of a field from `(x, y) -> (-x, -y)` symmetry.
 struct SymmetryResidual
 {
     int n_broken_pairs = 0;
@@ -228,8 +229,9 @@ auto computeSymmetryResidual(
             for (int ix = 0; ix < n_cells[0] + is_face[0]; ++ix) {
                 const int ix_r = reflectIndex(ix, n_cells[0], is_face[0] != 0);
                 const int iy_r = reflectIndex(iy, n_cells[1], is_face[1] != 0);
+                // directly walk the lower indices and only visit the partner under symmetry
                 if (ix_r < ix || (ix_r == ix && iy_r < iy)) {
-                    continue; // only visit each symmetry pair once
+                    continue;
                 }
                 const double value = field(ix, iy, iz);
                 const double value_r = field(ix_r, iy_r, iz);
@@ -248,43 +250,52 @@ auto computeSymmetryResidual(
 }
 ```
 
-where it is important to note that in-plane vector components flip sign under `(x, y) -> (-x, -y)`, but scalars and out-of-plane components remain unchanged. The check itself is called through a single entry point:
+The check itself is called through a single entry point:
 
 ```cpp
+/// A labelled field, copied onto a single box.
 struct SymmetricField
 {
+    std::string label;
     amrex::MultiFab field;
-    int sign_r;
 };
 
-/// Return `true` iff every field satisfies `(x, y) -> (-x, -y)` exactly.
-auto areFieldsSymmetric(
+/// Report fields that break `(x, y) -> (-x, -y)`.
+auto reportBrokenFields(
     const std::vector<SymmetricField> &fields,
     const std::array<int, 3> &n_cells
-) -> bool
+) -> int
 {
-    int n_broken_pairs = 0;
+    int n_broken_fields = 0;
     if (amrex::ParallelDescriptor::IOProcessor()) {
         for (const auto &entry : fields) {
             const amrex::MFIter mfi(entry.field);
-            const SymmetryResidual symmetry_residual = computeSymmetryResidual(
-                entry.field.const_array(mfi),
-                entry.field.ixType().toIntVect(),
-                n_cells,
-                entry.sign_r
-            );
-            n_broken_pairs += symmetry_residual.n_broken_pairs;
+            const amrex::IntVect is_face = entry.field.ixType().toIntVect();
+            // a field is either even or odd under `(x, y) -> (-x, -y)` reflection, but for some quantities
+            // it is hard to know which they are, so this measures the residual for both cases
+            const SymmetryResidual even_residual = computeSymmetryResidual(entry.field.const_array(mfi), is_face, n_cells, +1);
+            const SymmetryResidual odd_residual = computeSymmetryResidual(entry.field.const_array(mfi), is_face, n_cells, -1);
+            if (even_residual.n_broken_pairs == 0 || odd_residual.n_broken_pairs == 0) {
+                continue;
+            }
+            // whichever case has the fewest symmetry breaks is likely the one the field actually is
+            const SymmetryResidual &residual =
+                (even_residual.n_broken_pairs < odd_residual.n_broken_pairs) ? even_residual : odd_residual;
+            ++n_broken_fields;
+            amrex::Print() << entry.label << ": " << residual.n_broken_pairs
+                           << " broken pairs, largest difference " << residual.max_magnitude << "\n";
         }
     }
-    amrex::ParallelDescriptor::Bcast(&n_broken_pairs, 1, amrex::ParallelDescriptor::IOProcessorNumber());
-    return n_broken_pairs == 0;
+    // copy the count to every rank, so they all return the same verdict
+    amrex::ParallelDescriptor::Bcast(&n_broken_fields, 1, amrex::ParallelDescriptor::IOProcessorNumber());
+    return n_broken_fields;
 }
 ```
 
 where, in practice, I constructed a state to check by collecting the relevant arrays using:
 
 ```cpp
-/// Copy a `field_in` onto a single box covering `domain`.
+/// Copy `field_in` onto a single box covering `domain`.
 auto copyToSingleBox(
     const amrex::MultiFab &field_in,
     const int icomp,
@@ -300,26 +311,24 @@ auto copyToSingleBox(
     return field_out;
 }
 
-/// Append every component of `field_in` to `fields_out`.
+/// Append every component of `field_in` to `fields_out`, labelled by `label`.
 void addSymmetricFields(
     std::vector<SymmetricField> &fields_out,
     const amrex::MultiFab &field_in,
     const amrex::Box &domain,
-    const std::vector<int> &signs_r
+    const std::string &label
 )
 {
-    const int n_comp = field_in.nComp();
-    AMREX_ALWAYS_ASSERT(signs_r.size() == static_cast<size_t>(n_comp));
-    for (int icomp = 0; icomp < n_comp; ++icomp) {
+    for (int icomp = 0; icomp < field_in.nComp(); ++icomp) {
         fields_out.push_back({
-            copyToSingleBox(field_in, icomp, domain),
-            signs_r[icomp]
+            label + "[" + std::to_string(icomp) + "]",
+            copyToSingleBox(field_in, icomp, domain)
         });
     }
 }
 ```
 
-Moving the `areFieldsSymmetric(...)` check from one part of the codebase to the next was then a matter of collecting a different set of fields, and did not require writing new validation logic.
+Moving the `reportBrokenFields(...)` check from one part of the codebase to the next was then a matter of collecting a different set of fields. Reporting each broken field by name, alongside how many pairs differ and by how much, is what made this a bisection rather than a yes-or-no test: a bare "something is asymmetric" tells you nothing about where to look next.
 
 ## Restoring point-reflection symmetry
 
@@ -412,5 +421,5 @@ The payoff of the discipline this bisection required is that the departure from 
 ## Further reading
 
 - Fleischmann, N., Adami, S., and Adams, N. A. (2019). [Numerical symmetry-preserving techniques for low-dissipation shock-capturing schemes](https://doi.org/10.1016/j.compfluid.2019.04.004). *Computers and Fluids* 189, 94-107. ([link to the open access pdf](https://mediatum.ub.tum.de/doc/1506739/469086.pdf))
-- [C++ operator precedence](https://en.cppreference.com/w/cpp/language/operator_precedence), and the left-to-right associativity of addtive-opperators.
+- [C++ operator precedence](https://en.cppreference.com/w/cpp/language/operator_precedence) and the left-to-right associativity of additive operators.
 - [Floating-point types](https://en.cppreference.com/w/cpp/types/floating-point) introduced in C++23.
