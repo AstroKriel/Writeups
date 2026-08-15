@@ -5,7 +5,7 @@ date_updated: 2026-08-14
 draft: false
 ---
 
-Quokka is an astrophysical simulation code that targets flows spanning a wide range of scales and regimes in galaxies. To support this, I extended its hydrodynamic solvers to magnetohydrodynamics (MHD) by adding a series of schemes that only introduce numerical dissipation where it is needed to stabilise the solution against shocks. In doing so, I found that test problems with point-reflection symmetry did not stay symmetric: expressions whose evaluation order rounds symmetric inputs to different values seeded differences in the last bit of a floating-point number, and with little dissipation to damp them, those differences grew. This article documents how I tracked down and fixed these sources of asymmetry, and what diagnostic workflow proved productive.
+Quokka is an astrophysical simulation code that targets flows spanning a wide range of scales and regimes in galaxies. To support this, I extended its hydrodynamic solvers to magnetohydrodynamics (MHD) by adding a series of schemes that only introduce numerical dissipation where it is needed to stabilise the solver against shocks. In doing so, I found that test problems with point-reflection symmetry did not stay symmetric: expressions whose evaluation order rounds symmetric inputs to different values seeded differences in the last bit of a floating-point number, and with little dissipation to damp them, those differences grew. This article documents how I tracked down and fixed these sources of asymmetry, and what diagnostic workflow proved productive.
 
 ## Algebraic patterns that introduce bit-level differences
 
@@ -323,11 +323,31 @@ Moving the `areFieldsSymmetric(...)` check from one part of the codebase to the 
 
 ## Restoring point-reflection symmetry
 
-The bisection ended up highlighting three sources of symmetry breaking: one in the MHD Riemann solver, one in one of the two EMF averaging schemes, and one in the PPM-EP reconstruction scheme. As I show below, each source combined its terms in an order that, for the reasons I discussed at the start of this article, produced values at `(x, y)` that differed in the last bit from those at `(-x, -y)`. To keep the investigation tractable, though, I first ran a pass with the lowest order schemes, to get a baseline, and then varied the schemes one family at a time: first the EMF averaging, then the EMF compute, and finally the reconstruction orders. Where the code does not group terms explicitly, I use `->` below to show the grouping that C++ resolves (i.e. compiles) them to, since `+` and `-` are [left-associative](https://en.cppreference.com/w/cpp/language/operator_precedence).
+The bisection ended up highlighting three sources of symmetry breaking: one in one of the two EMF averaging schemes, one in the MHD Riemann solver, and one in the PPM-EP reconstruction scheme. As I show below, each source combined its terms in an order that, for the reasons I discussed at the start of this article, produced values at `(x, y)` that differed in the last bit from those at `(-x, -y)`. To keep the investigation tractable, though, I first ran a pass with the lowest order schemes, to get a baseline, and then varied the schemes one family at a time: first the EMF averaging, then the EMF compute, and finally the reconstruction orders.
+
+> **Note:** Where Quokka's code did not explicitly group terms, I use `->` below to show the grouping that [C++ resolves them to](https://en.cppreference.com/w/cpp/language/operator_precedence).
+
+### The EMF averaging
+
+Running the setup I introduced above with the lowest order schemes, the conserved states broke symmetry on the very first time step. Bisecting the sequence of operations placed the break at the EMF averaging: every EMF compute scheme preserved `(x, y) -> (-x, -y)`, but one of the two averaging schemes did not. It turned out that the culprit was a multi-term expression with no explicit grouping, so the compiler evaluated it left to right:
+
+```cpp
+// before
+emf_LB - emf_LT + emf_RB - emf_RT -> ((emf_LB - emf_LT) + emf_RB) - emf_RT
+```
+
+Under `(x, y) -> (-x, -y)` reflection, the left-bottom (LB) quadrant pairs with the right-top (RT), and the right-bottom (RB) with the left-top (LT), so the fix is to group them that way:
+
+```cpp
+// after
+(emf_LB - emf_RT) + (emf_RB - emf_LT)
+```
 
 ### The Riemann solver
 
-Bisecting the solver with the lowest order schemes, against the problem setup I introduced above, revealed that the Riemann solver seeded asymmetry at some cell faces but not others. Since the break was localised, it could not sit in the shared arithmetic that every face evaluated, but had to be confined to a branch of the Riemann solver that only some faces took. Recording which branch each face took, alongside the branch taken by its partner, revealed that the source was in the branch associated with the double-star state, where
+With the EMF averaging fixed, repeating the simulation showed that the conserved states remained bit exact for a number of time steps, only breaking on the sixth. Probing the fluxes returned by the Riemann solver showed that they were already asymmetric on the second time step, but those bit-level differences did not propagate to the conserved quantities, because they were smaller than the rounding threshold of the quantity they were combined with.
+
+The asymmetry in the Riemann fluxes only appeared in some parts of the flow, which ruled out arithmetic common to every face, and instead pointed to arithmetic gated behind a branch for a particular dynamical regime. Recording which branch each face took, alongside the branch taken by its partner, revealed that the source was in the branch associated with the double-star state, where
 ```cpp
 // before: evaluated from the left state only
 (dstar_L.my * dstar_L.by + dstar_L.mz * dstar_L.bz) / dstar_L.rho
@@ -346,22 +366,6 @@ was constructed purely from the left state quantities, which introduced a direct
 I confirmed that every branch in the Riemann solver had been realised by at least one face in the problem, and also produced a flux that was symmetric under `(x, y) -> (-x, -y)`.
 
 > **Note:** the double-star state only exists when the transverse component of the magnetic field is non-zero, so this source of asymmetry could not have been detected in any purely-hydrodynamic problem.
-
-### The EMF averaging
-
-After the Riemann solver was fixed, bisecting revealed that every EMF compute scheme preserved `(x, y) -> (-x, -y)`, but one of the two averaging schemes did not. It turns out that the culprit was a multi-term expression with no explicit grouping, so the compiler evaluated it left to right:
-
-```cpp
-// before
-emf_LB - emf_LT + emf_RB - emf_RT -> ((emf_LB - emf_LT) + emf_RB) - emf_RT
-```
-
-Under `(x, y) -> (-x, -y)` reflection, the left-bottom (LB) quadrant pairs with the right-top (RT), and the right-bottom (RB) with the left-top (LT), so the fix is to group them that way:
-
-```cpp
-// after
-(emf_LB - emf_RT) + (emf_RB - emf_LT)
-```
 
 ### The reconstruction
 
