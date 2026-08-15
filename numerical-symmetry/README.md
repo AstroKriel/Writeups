@@ -5,7 +5,7 @@ date_updated: 2026-08-14
 draft: false
 ---
 
-Quokka is an astrophysical simulation code that targets flows spanning a wide range of scales and regimes in galaxies. To support this, I extended its hydrodynamic solvers to magnetohydrodynamics (MHD) by adding a series of schemes that only introduce numerical dissipation where it is needed to stabilise the solver against shocks. In doing so, I found that test problems with point-reflection symmetry did not stay symmetric: expressions whose evaluation order rounds symmetric inputs to different values seeded differences in the last bit of a floating-point number, and with little dissipation to damp them, those differences grew. This article documents how I tracked down and fixed these sources of asymmetry, and what diagnostic workflow proved productive.
+While extending the hydrodynamic solver in the simulation code [Quokka](https://github.com/quokka-astro/quokka) to magnetohydrodynamics (MHD), I found that a validation test problem with point-reflection symmetry did not stay symmetric. This was not because the solver I had implemented was inaccurate, but instead because some expressions in it were asymmetrically seeding differences in the last bit of floating-point numbers. Now, bit-level symmetry was never a requirement for the astrophysical systems Quokka studies, but I was nevertheless keen to track down these sources of asymmetry. This article is an account of how I did this, and what diagnostic tools made this tractable.
 
 ## Algebraic patterns that introduce bit-level differences
 
@@ -411,6 +411,6 @@ The payoff of the discipline this bisection required is that the departure from 
 
 ## Further reading
 
-- Fleischmann, N., Adami, S., and Adams, N. A. (2019). [Numerical symmetry-preserving techniques for low-dissipation shock-capturing schemes](https://doi.org/10.1016/j.compfluid.2019.04.004). *Computers and Fluids* 189, 94-107. ([open access copy](https://mediatum.ub.tum.de/doc/1506739/469086.pdf))
-- cppreference. [C++ operator precedence](https://en.cppreference.com/w/cpp/language/operator_precedence), for the left-to-right associativity of `+` and `-` that the `->` expansions rely on.
-- cppreference. [Fixed width floating-point types](https://en.cppreference.com/w/cpp/types/floating-point), for the C++23 names used in the precision table.
+- Fleischmann, N., Adami, S., and Adams, N. A. (2019). [Numerical symmetry-preserving techniques for low-dissipation shock-capturing schemes](https://doi.org/10.1016/j.compfluid.2019.04.004). *Computers and Fluids* 189, 94-107. ([link to the open access pdf](https://mediatum.ub.tum.de/doc/1506739/469086.pdf))
+- [C++ operator precedence](https://en.cppreference.com/w/cpp/language/operator_precedence), and the left-to-right associativity of addtive-opperators.
+- [Floating-point types](https://en.cppreference.com/w/cpp/types/floating-point) introduced in C++23.
