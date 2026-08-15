@@ -5,11 +5,11 @@ date_updated: 2026-08-14
 draft: false
 ---
 
-While extending the hydrodynamic solver in the simulation code [Quokka](https://github.com/quokka-astro/quokka) to magnetohydrodynamics (MHD), I found that a validation test with point-reflection symmetry did not evolve symmetrically. This was not because the solver I had implemented was inaccurate, but instead because some expressions in it were asymmetrically seeding differences in the last bit of floating-point numbers. Now, bit-level symmetry was never a requirement for any of the astrophysical systems that Quokka studies, but I was nevertheless keen to track down these sources. This article is an account of how I did so, and what diagnostic tools and workflows made this tractable.
+While extending the hydrodynamic solver in the simulation code [Quokka](https://github.com/quokka-astro/quokka) to magnetohydrodynamics (MHD), I found that a validation test with point-reflection symmetry did not evolve symmetrically. This was not because the solver I had implemented was inaccurate, but instead because some expressions in it were asymmetrically seeding differences in the last bit of floating-point numbers. Now, bit-level symmetry was never a requirement for any of the astrophysical systems that Quokka studies, but I was nevertheless keen to track these sources down. This article is an account of how I did so, and what diagnostic tools and workflows made this tractable.
 
 ## Algebraic patterns that introduce bit-level differences
 
-When evaluating algebraic expressions on a computer, it is important to remember that the values being operated on are stored with finite precision, so associativity and distributivity are not guaranteed the way they are on paper. To see why, consider the bit precision budget allocated to representing a value, split between storing its sign, coefficient (the significant digits), and exponent (order of magnitude):
+When evaluating algebraic expressions on a computer, it is important to remember that the values being operated on are stored with finite precision, so associativity and distributivity are not guaranteed the way they are on paper. To see why, consider the bit budget allocated to representing a value with finite precision, split between storing its sign, coefficient (the significant digits), and exponent (order of magnitude):
 
 ```text
 value = (-1)^v_sign * (1 + v_coefficient) * 2^v_exponent
@@ -21,15 +21,15 @@ this representation requires
 n_bits = n_sign + n_coefficient + n_exponent
 ```
 
-bits of storage; `v_sign` is binary, so `n_sign = 1`, `v_coefficient` is a value in `[0, 1)`, and `v_exponent` is a signed integer, with `n_coefficient` and `n_exponent` set by the precision type (see the table below).
+bits of storage. Here `v_sign` is binary, so `n_sign = 1`, `v_coefficient` is a value in `[0, 1)`, and `v_exponent` is a signed integer, with `n_coefficient` and `n_exponent` set by the precision type (see the table below).
 
-The gap to the next exactly representable value is
+The gap from `value` to the next exactly representable value is
 
 ```text
 delta[value] = 2^(v_exponent - n_coefficient)
 ```
 
-which remains constant for values with the same `v_exponent`, but not between different `v_exponent`. The relative difference between neighbours is
+which remains constant for values with the same `v_exponent`, but not between different `v_exponent`. The relative difference between neighbouring exactly representable values is
 
 ```text
 delta[value] / abs[value] = 2^-n_coefficient / (1 + v_coefficient)
@@ -56,7 +56,7 @@ so a change smaller than this leaves the value unchanged.
 
 ### Order of operation
 
-Numerical addition is not associative, even though on paper addition is, and to see why, consider `std::float64_t` precision with `a = 1.0`, where `delta[a] = 2^-52`, and `b = 3/8 * delta[a] = 3 * 2^-55`:
+Consider `std::float64_t` precision with `a = 1.0`, where `delta[a] = 2^-52`, and `b = 3/8 * delta[a] = 3 * 2^-55`:
 
 ```text
 (a + b) + b -> 1.0
