@@ -15,15 +15,15 @@ When evaluating algebraic expressions on a computer, it is important to remember
 value = (-1)^v_sign * (1 + v_coefficient) * 2^v_exponent
 ```
 
-this representation requires
+This representation requires
 
 ```text
 n_bits = n_sign + n_coefficient + n_exponent
 ```
 
-bits of storage. Here `v_sign` is binary, so `n_sign = 1`, `v_coefficient` is a value in `[0, 1)`, and `v_exponent` is a signed integer, with `n_coefficient` and `n_exponent` set by the precision type (see the table below).
+bits of storage, where `n_sign = 1` since `v_sign` is binary, `v_coefficient` is a value in `[0, 1)`, and `v_exponent` is a signed integer, with `n_coefficient` and `n_exponent` set by the precision type (see the table below).
 
-The gap from `value` to the next exactly representable value is
+The distance from `value` to the next exactly representable value is
 
 ```text
 delta[value] = 2^(v_exponent - n_coefficient)
@@ -46,7 +46,7 @@ which is at most `2^-n_coefficient`.
 
 > **Note:** the [C++23 precision types](https://en.cppreference.com/w/cpp/types/floating-point) are recent names in the standard library for formats that IEEE 754 defined in 1985. The older built-in keywords `float` and `double` are still available, and (in practice) store the same formats as `std::float32_t` and `std::float64_t`, respectively.
 
-With this, it is important to realise that rounding not only affects how values are stored, but also the results produced from evaluating expressions with multiple operations, since intermediate values themselves also need to be represented with the same finite precision. A change from an additive operator (i.e. `+` or `-`) will only be applied if it is large enough to be represented; the change needs to be larger than the rounding threshold of the value it is being applied to:
+With this, it is important to realise that rounding not only affects how values are stored, but also the intermediate results produced from evaluating expressions with multiple operations, since intermediate values themselves also need to be represented with the same finite precision. A change from an additive operator (i.e. `+` or `-`) will only be applied if it is large enough to be represented; the change needs to be larger than the rounding threshold of the value it is being applied to:
 
 ```text
 rounding threshold = delta[value] / 2
@@ -77,7 +77,9 @@ Since the two ways of summing `a` and `2 * b` land on opposite sides of the roun
 
 ### Requirement for point-reflection symmetry
 
-The MHD solver I implemented in Quokka contains a large number of arithmetic expressions, and a subtle directional bias in the grouping of any one expression would be enough to seed (bit-level) asymmetries. In fact, the test problem that led to this hunt is particularly good at exposing any grouping like this, because the instability it develops at high resolution amplifies asymmetric differences. This problem was the Orszag-Tang vortex, which is set up on a domain `x, y` in `[-L/2, L/2]`, symmetric under the point reflection `(x, y) -> (-x, -y)`; the flow in one corner of the domain should then be an exact reflection of the flow in the opposite corner. While I found that this reflection remained bit-exact for most of the domain, there were a few regions where it did not (see for example the figure below).
+The MHD solver I implemented in Quokka contains a large number of arithmetic expressions, and a subtle directional bias in the grouping of any one expression would be enough to seed (bit-level) asymmetries. In fact, the test problem that led to this hunt is particularly good at exposing any grouping like this, because the instability it develops at high resolution amplifies asymmetric differences. This problem was the Orszag-Tang vortex, which is set up on a domain `x, y` in `[-L/2, L/2]`, symmetric under the point reflection `(x, y) -> (-x, -y)`; the flow in one corner of the domain should then be an exact reflection of the flow in the opposite corner.
+
+When I ran the simulation, I found that this reflection remained bit-exact for most of the domain, but there were a few regions where it did not (see for example the figure below).
 
 ![Current density in the Orszag-Tang vortex at t=0.85, run with 1024^2 cells, alongside its departure from point-reflection symmetry](figures/orszag_tang-ncells=1024-unsymmetric-residual.png)
 
@@ -140,15 +142,15 @@ Quokka adopts a second order Runge-Kutta (RK) time integrator, where both stages
 ```text
         operations in a single RK stage:             available schemes:
                                                 |
-  reconstruct conserved states to cell faces ---* <- PCM, PLM, PPM, PPM-EP
+  reconstruct conserved states at cell faces ---* <- PCM, PLM, PPM, PPM-EP
                                                 |
                    solve the Riemann problem ---*
                                                 |
-           reconstruct v and b to cell edges ---* <- PCM, PLM, PPM, PPM-EP
+           reconstruct v and b at cell edges ---* <- PCM, PLM, PPM, PPM-EP
                                                 |
  compute the four EMF quadrants at each edge ---* <- 3x schemes
                                                 |
-     average the EMF quadrants onto the edge ---* <- 2x schemes
+       average the EMF quadrants to the edge ---* <- 2x schemes
                                                 |
 update the cell-centred conserved quantities ---*
                                                 |
