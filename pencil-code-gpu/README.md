@@ -19,7 +19,7 @@ I have now successfully built on multiple machines, and in doing so, encountered
 
 ## What building looks like
 
-In Pencil, compiling and configuring a simulation are done in the same step. Which physics modules are enabled, what the resolution and shape of the simulation domain is, and how that domain is decomposed across processors, all have to be decided at compile time. That context is defined inside a run directory, which Pencil then populates with its own copy of the codebase (symlinked) and compiles into executables tied to that setup.
+In Pencil, compiling and configuring a simulation are done in the same step. All the relevant context (e.g., grid resolution and decomposition, and which physics modules are enabled) is configured inside a few files stored in the run directory. Pencil then compiles the code into executables that are tied to that specific setup. This setup workflow is relatively similar between the CPU and GPU, with the GPU requiring some extra steps. I document the CPU first, then highlight what extra steps the GPU needs.
 
 ### On CPU
 
@@ -29,27 +29,42 @@ In Pencil, compiling and configuring a simulation are done in the same step. Whi
    source sourceme.sh
    ```
 
-2. **Prepare a run directory:** create a folder for the simulation, `<run-dir>`, along with the `data` subdirectory that Pencil expects to find inside it:
+2. **Prepare a run directory:** copy one of Pencil's sample simulations to `<run-dir>`; this creates a simulation folder and brings over four important files with it:
 
    ```bash
-   mkdir -p <run-dir>/data; cd <run-dir>
+   cp -r $PENCIL_HOME/samples/<sample-dir> <run-dir>
    ```
 
-   `data` is where Pencil writes all of a simulation's output.
+   These four files configure different aspects of the simulation:
 
-3. **Link the codebase:** `pc_setupsrc` decides what to link based on `src/Makefile.local`, which is edited by hand to turn physics modules on and off. It then creates `<run-dir>/src/` and fills it with symlinks back to `PENCIL_HOME`, one per file, so a handful of files like `Makefile.local` can stay real and local instead:
+   | File | Configures |
+   |---|---|
+   | `src/Makefile.local` | physics modules and backends (e.g., CPU vs GPU) |
+   | `src/cparam.local` | grid resolution and processor decomposition |
+   | `start.in` | initial and boundary conditions |
+   | `run.in` | dissipation, forcing, time integration, output cadence |
+
+   Next, create the `data` subdirectory that Pencil writes simulation output to:
+
+   ```bash
+   cd <run-dir>; mkdir -p data
+   ```
+
+3. **Link the codebase:** `pc_setupsrc` creates `<run-dir>/src/`, then fills it with symlinks back to `PENCIL_HOME`, choosing what to link based on `Makefile.local`:
 
    ```bash
    pc_setupsrc
    ```
 
-4. **Compile:** `pc_build` needs the settings file for the machine's compiler and MPI library (the `config/` directory holds one per machine type), and reads `src/cparam.local` for the grid size and processor count:
+4. **Compile:** `pc_build` produces two executables, `start.x` and `run.x`. It reads `src/cparam.local` for the grid resolution and processor decomposition, and needs to know which compiler and MPI to use, which is provided via `-f`:
 
    ```bash
    pc_build -f <compiler-config>
    ```
 
-5. **Run:** `pc_run` reads `start.in` and `run.in`, the settings that can change between runs, then runs `start.x` to create the initial conditions and `run.x` to evolve them:
+   The full list of options for `<compiler-config>` is under `$PENCIL_HOME/config/compilers/`.
+
+5. **Run:** `pc_run` launches the two executables built in the previous step, `start.x` and `run.x`:
 
    ```bash
    pc_run
