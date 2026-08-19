@@ -326,7 +326,7 @@ void addSymmetricFields(
 }
 ```
 
-Moving the `reportBrokenFields(...)` check from one part of the codebase to the next was then a matter of collecting a different set of fields. Reporting each broken field by name, alongside how many pairs differ and by how much, is what made this a bisection rather than a yes-or-no test: a bare "something is asymmetric" tells you nothing about where to look next.
+Moving the `reportBrokenFields(...)` check from one part of the codebase to the next was then a matter of collecting a different set of fields.
 
 ## Restoring point-reflection symmetry
 
