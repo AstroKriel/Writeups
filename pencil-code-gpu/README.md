@@ -13,7 +13,7 @@ I have now successfully built Pencil for GPU on multiple machines, and tested bo
 |---|---|---|---|---|---|
 | Interactive workstation, no scheduler | 1x L4 | 8.9 | 13.0 | OpenMPI 4.1.2 | No |
 | PBS cluster | 1x and 4x A100s | 8.0 | 12.6 | OpenMPI 4.1.7 | Yes |
-| SLURM cluster | 1x A100 (pending) | 8.0 | 12.6 | OpenMPI 4.1.6 | Yes |
+| SLURM cluster | 1x A100 | 8.0 | 12.6 | OpenMPI 4.1.6 | Yes (had to be turned OFF) |
 | SLURM cluster | 1x A40 (pending) | 8.6 | 12.6 | OpenMPI 4.1.6 | Yes |
 
 > **Note:** I have only tested on NVIDIA GPUs, so I cannot confirm if there are any issues specific to AMD GPUs.
@@ -22,7 +22,7 @@ I have now successfully built Pencil for GPU on multiple machines, and tested bo
 
 In Pencil, compiling and configuring a simulation are done in the same step. All the relevant context (e.g., grid resolution and decomposition, and which physics modules are enabled) is configured inside a few files stored in the run directory. Pencil then compiles the code into executables that are tied to that specific setup. This setup workflow is relatively similar between the CPU and GPU, with the GPU requiring some extra steps. I document the CPU first, then highlight what extra steps the GPU needs.
 
-> **Note:** the steps below outline exactly what Pencil's own documentation ([`quick_start.tex`](https://github.com/pencil-code/pencil-code/blob/master/doc/quick-guide/quick_start.tex) and [`samples/gputest/README`](https://github.com/pencil-code/pencil-code/blob/master/samples/gputest/README)) already say. I repeat them here for completeness.
+> **Note:** the steps below outline exactly what Pencil's own documentation ([`<pencil-dir>/doc/quick-guide/quick_start.tex`](https://github.com/pencil-code/pencil-code/blob/master/doc/quick-guide/quick_start.tex) and [`<pencil-dir>/samples/gputest/README`](https://github.com/pencil-code/pencil-code/blob/master/samples/gputest/README)) already say. I repeat them here for completeness.
 
 ### On CPU
 
@@ -83,7 +83,7 @@ pc_setupsrc
 pc_build --config-files=<compiler-config>
 ```
 
-The full list of options for `<compiler-config>` is under `$PENCIL_HOME/config/compilers/`.
+The full list of options for `<compiler-config>` is under [`<pencil-dir>/config/compilers/`](https://github.com/pencil-code/pencil-code/tree/master/config/compilers).
 
 #### Step 5: Run
 
@@ -104,6 +104,8 @@ git submodule update --init --recursive
 
 As with Pencil, this only needs to be run once.
 
+> **Note:** not every physics module supports the GPU backend. Therefore, before building for GPU, check that all of the relevant modules are supported: the exclusion list lives in [`<pencil-dir>/src/gpu_astaroth.f90`](https://github.com/pencil-code/pencil-code/blob/master/src/gpu_astaroth.f90). Enabling a CPU-only module still compiles, but `start.x`/`run.x` fails immediately with a `fatal_error` when it runs. The list of modules that are routinely tested on GPU are those tagged with `@gpu_tests` in [`<pencil-dir>/bin/pc_auto-test`](https://github.com/pencil-code/pencil-code/blob/master/bin/pc_auto-test). Moreover, some of Pencil's diagnostics are implemented in a way that Astaroth's transpiler cannot carry over, so enabling them will yield diagnostics that silently report zero.
+
 The CPU build and run steps that need to be repeated for each simulation, remain largely the same for GPU runs, but GPU support requires a few changes made at each of the following steps:
 
 #### Step 2: Prepare a run directory
@@ -123,19 +125,19 @@ integer, parameter :: ncpus=4, nprocx=1, nprocy=2, nprocz=2
 
 #### Step 4: Compile
 
-The edits that I discuss [later in this article](#what-went-wrong-and-what-it-meant) should be applied before running the next command; `samples/gputest/README` recommends running with the `--serial` flag (likely to avoid race-conditions between Pencil and Astaroth):
+The edits that I discuss [later in this article](#what-went-wrong-and-what-it-meant) should be applied before running the next command; `<pencil-dir>/samples/gputest/README` recommends running with the `--serial` flag (likely to avoid race-conditions between Pencil and Astaroth):
 
 ```bash
 pc_build --config-files=<compiler-config> --serial
 ```
 
-A key new step in this build is the conversion of Pencil's own Fortran code into Astaroth's DSL via `src/astaroth/transpile.py`.
+A key new step in this build is the conversion of Pencil's own Fortran code into Astaroth's DSL via [`<pencil-dir>/src/astaroth/transpile.py`](https://github.com/pencil-code/pencil-code/blob/master/src/astaroth/transpile.py).
 
 #### Step 5: Run
 
 Next, a few environment variables need to be set before the simulation can be kicked off.
 
-Since `ncpus` sets the number of MPI ranks to the number of GPUs, the number of CPUs per rank needs to be set via `OMP_NUM_THREADS` and the other `OMP_*` settings that `quick_start.tex` recommends alongside it. These threads enable work on Pencil's own side: initialisation, diagnostics, and I/O, whereas the PDE integration is all GPU-side. Astaroth also compiles into a shared library that is not on the default search path, so the executable needs `LD_LIBRARY_PATH` to know where to find it:
+Since `ncpus` sets the number of MPI ranks to the number of GPUs, the number of CPUs per rank needs to be set via `OMP_NUM_THREADS` and the other `OMP_*` settings that `<pencil-dir>/doc/quick-guide/quick_start.tex` recommends alongside it. These threads enable work on Pencil's own side: initialisation, diagnostics, and I/O, whereas the PDE integration is all GPU-side. Astaroth also compiles into a shared library that is not on the default search path, so the executable needs `LD_LIBRARY_PATH` to know where to find it:
 
 ```bash
 export OMP_NUM_THREADS=8
@@ -153,13 +155,13 @@ pc_run
 
 ## How Pencil and Astaroth fit together
 
-GPU acceleration in the Pencil Code is not a compile time flag. It is a second code. Everything that advances the PDE variables is handed to [Astaroth](https://bitbucket.org/jpekkila/astaroth), a framework for distributed stencil computations on GPUs, which lives in its own repository and enters Pencil as the git submodule `src/astaroth/submodule`. Pencil keeps initialisation, input parsing, diagnostics, and I/O on the CPU, and copies the `f` array back from the GPU only when something needs it.
+GPU acceleration in the Pencil Code is not a compile time flag. It is a second code. Everything that advances the PDE variables is handed to [Astaroth](https://bitbucket.org/jpekkila/astaroth), a framework for distributed stencil computations on GPUs, which lives in its own repository and enters Pencil as the git submodule at `<astaroth-dir> = <pencil-dir>/src/astaroth/submodule`. Pencil keeps initialisation, input parsing, diagnostics, and I/O on the CPU, and copies the `f` array back from the GPU only when something needs it.
 
 The two codes do not simply link against each other. Pencil's Fortran is transpiled into Astaroth's domain-specific language, that DSL is compiled into GPU kernels, and the kernels are compiled again at run time. Three consequences follow, and they explain most of what goes wrong:
 
 - **The build has two halves.** The Fortran half builds as it always did. The Astaroth half is a CMake and CUDA build, and it logs to `src/astaroth/ac_build.log`, not to the output of `pc_build`. A failure there prints a generic `make` error on the terminal and the real cause in a file nothing points you to. Every one of the five failures below landed in that log, and none of them said anything useful on the terminal, so it is the first place to look.
 - **`ncpus` changes meaning.** In `src/cparam.local` it becomes the number of MPI ranks, which is the number of GPUs. CPU parallelism then comes from OpenMP threads inside each rank, so `OMP_NUM_THREADS` has to be set explicitly.
-- **Not every module is accelerated.** The exclusion list lives in `src/gpu_astaroth.f90`, in `initialize_GPU`. The practical inclusion list is the `@gpu_tests` array in `bin/pc_auto-test`, which names the samples upstream actually exercises on GPU. Diagnostics implemented in a non-standard way are not computed on the GPU at all and appear in the output as zeros.
+- **Not every module is accelerated.** The exclusion list lives in `<pencil-dir>/src/gpu_astaroth.f90`, in `initialize_GPU`. The practical inclusion list is the `@gpu_tests` array in `<pencil-dir>/bin/pc_auto-test`, which names the samples upstream actually exercises on GPU. Diagnostics implemented in a non-standard way are not computed on the GPU at all and appear in the output as zeros.
 
 That last point is worth dwelling on. A GPU build can compile, run, and produce a plausible-looking time series while silently reporting zeros for a diagnostic that matters. Checking the result against a CPU run is not optional.
 
@@ -197,7 +199,7 @@ if (iglobal_bx_ext/=0) p%bb(:,1)=p%bb(:,1)+B_ext(2)*f(l1:l2,m,n,iglobal_bx_ext) 
 
 The generated DSL had dropped the guard and dereferenced the field unconditionally, so the DSL compiler was right to complain: on a default setup that field genuinely does not exist.
 
-The reason was simply that I had the wrong Astaroth. Both [`doc/quick-guide/quick_start.tex`](https://github.com/pencil-code/pencil-code/blob/master/doc/quick-guide/quick_start.tex) and [`samples/gputest/README`](https://github.com/pencil-code/pencil-code/blob/master/samples/gputest/README) say to check out the `develop` branch, and Pencil's `master` does not pin `develop`. Rather than trust any branch name, including the one I would write here, it is better to ask the repository what it pins:
+The reason was simply that I had the wrong Astaroth. Both [`<pencil-dir>/doc/quick-guide/quick_start.tex`](https://github.com/pencil-code/pencil-code/blob/master/doc/quick-guide/quick_start.tex) and [`<pencil-dir>/samples/gputest/README`](https://github.com/pencil-code/pencil-code/blob/master/samples/gputest/README) say to check out the `develop` branch, and Pencil's `master` does not pin `develop`. Rather than trust any branch name, including the one I would write here, it is better to ask the repository what it pins:
 
 ```bash
 git config --file .gitmodules --get submodule.src/astaroth/submodule.branch
@@ -212,7 +214,7 @@ git submodule update --init --recursive
 
 The documentation prescribes `--remote` here, and following it is what broke my first build on the correct branch. `--remote` takes the tip of the tracked branch, which can be days ahead of what Pencil links against. On the day I tried it the Astaroth tip carried a commit whose message was literally "kernels lib not used anymore", while Pencil's `Makefile.src` still had `-lkernels` on its link line.
 
-> **Note:** both of these are wrong in the documentation itself, not just missing from it. `quick_start.tex` and `samples/gputest/README` both say `git checkout develop`, and both use `git submodule update --init --remote`. Revisit this note once upstream corrects either.
+> **Note:** both of these are wrong in the documentation itself, not just missing from it. `<pencil-dir>/doc/quick-guide/quick_start.tex` and `<pencil-dir>/samples/gputest/README` both say `git checkout develop`, and both use `git submodule update --init --remote`. Revisit this note once upstream corrects either.
 
 ### CMake picks a C compiler that cannot compile
 
@@ -222,13 +224,13 @@ On the cluster, the Astaroth build failed at the very first step, CMake's check 
 cc: error trying to exec 'cc1': execvp: No such file or directory
 ```
 
-This one took me four build jobs to pin down, and the cause is a three-link chain. Pencil's MPI configuration sets the C compiler to the MPI wrapper:
+This one took me four build jobs to pin down, and the cause is a three-link chain. Pencil's MPI configuration, in [`config/mpi/default.conf`](https://github.com/pencil-code/pencil-code/blob/master/config/mpi/default.conf), sets the C compiler to the MPI wrapper:
 
 ```makefile
 CC = mpicc                      # config/mpi/default.conf
 ```
 
-Astaroth's Makefile then deliberately clears it, with a comment explaining why:
+[`<pencil-dir>/src/astaroth/Makefile`](https://github.com/pencil-code/pencil-code/blob/master/src/astaroth/Makefile) then deliberately clears it, with a comment explaining why:
 
 ```makefile
 # TP: mpicc does not work nicely with CMake.
@@ -242,7 +244,7 @@ and its `cmake` invocations name no compiler at all, so CMake falls back to sear
 
 On a personal machine `cc` is a symlink to gcc and nobody notices. On a cluster it is often a wrapper that dispatches to whichever compiler module is loaded, and when it cannot find its backend, the build stops before anything interesting happens. Two things made this hard to chase. The same configure step succeeded on the login node, because there `CC` was genuinely unset rather than empty, so CMake searched and found the module's gcc. And putting a shim earlier on `PATH` did not help while the shim was a symlink, because these compiler wrappers dispatch on the name they are invoked as, so a symlink called `cc` routes straight back to the broken wrapper.
 
-What worked was to stop letting CMake guess, by naming the compilers in both `cmake` invocations in `src/astaroth/Makefile`:
+What worked was to stop letting CMake guess, by naming the compilers in both `cmake` invocations in [`<pencil-dir>/src/astaroth/Makefile`](https://github.com/pencil-code/pencil-code/blob/master/src/astaroth/Makefile):
 
 ```makefile
 cmake -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ ...
@@ -250,7 +252,7 @@ cmake -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ ...
 
 ### CUDA architectures the toolkit no longer accepts
 
-`src/astaroth/CMakeLists.txt` hardcodes the target GPU architectures:
+[`<pencil-dir>/src/astaroth/CMakeLists.txt`](https://github.com/pencil-code/pencil-code/blob/master/src/astaroth/CMakeLists.txt) hardcodes the target GPU architectures:
 
 ```cmake
 set(CMAKE_CUDA_ARCHITECTURES "60;61;70;80")
@@ -260,7 +262,7 @@ On the workstation, running CUDA 13, this cannot compile at all, and not because
 
 On the cluster, running CUDA 12, the same line compiled untouched, and an A100 at 8.0 is in the list already. So this is a toolkit-version problem rather than a Pencil-wide one, and it will become universal as sites move to CUDA 13.
 
-Astaroth's own `CMakeLists.txt` is more modern here, choosing `native` or `all-major` rather than a fixed list, and it logged `all-major` on the cluster. It is the Pencil-side wrapper that is stale, and both are built.
+[`<astaroth-dir>/CMakeLists.txt`](https://bitbucket.org/jpekkila/astaroth/src/8bc131850727a27ef0b4512edeb7fa46082238b2/CMakeLists.txt) is more modern here, choosing `native` or `all-major` rather than a fixed list, and it logged `all-major` on the cluster. It is the Pencil-side wrapper that is stale, and both are built.
 
 ### Missing MPI C++ bindings
 
@@ -281,7 +283,7 @@ OpenMPI still ships the deprecated C++ bindings in `mpi.h`, behind a guard that 
 #include "openmpi/ompi/mpi/cxx/mpicxx.h"
 ```
 
-so Astaroth's interface library picks up `MPI::` symbols, and Pencil's link line never adds `-lmpi_cxx` to resolve them. The fix is already in `src/astaroth/CMakeLists.txt`, sitting inside a commented-out line whose own comment explains it, that `-DOMPI_SKIP_MPICXX` forces OpenMPI to use the C interface. Restoring that definition was enough.
+so Astaroth's interface library picks up `MPI::` symbols, and Pencil's link line never adds `-lmpi_cxx` to resolve them. The fix is already in [`<pencil-dir>/src/astaroth/CMakeLists.txt`](https://github.com/pencil-code/pencil-code/blob/master/src/astaroth/CMakeLists.txt), sitting inside a commented-out line whose own comment explains it, that `-DOMPI_SKIP_MPICXX` forces OpenMPI to use the C interface. Restoring that definition was enough.
 
 I tested this rather than assuming it, by building the same sample twice on the cluster, once with the definition and once without. Without it the link failed exactly as above; with it the build completed. The same failure appeared on both machines, across OpenMPI 4.1.2 and 4.1.7, so this is one to expect rather than a local quirk.
 
@@ -303,17 +305,17 @@ with a `memmove` inside the MPI library below those frames. That is MPI being ha
 ompi_info --parsable --all | grep mpi_built_with_cuda_support
 ```
 
-[`quick_start.tex`](https://github.com/pencil-code/pencil-code/blob/master/doc/quick-guide/quick_start.tex) prescribes exactly this case, and tells you to set `lcuda_aware_mpi=F` in `&gpu_run_pars`.
+[`<pencil-dir>/doc/quick-guide/quick_start.tex`](https://github.com/pencil-code/pencil-code/blob/master/doc/quick-guide/quick_start.tex) prescribes exactly this case, and tells you to set `lcuda_aware_mpi=F` in `&gpu_run_pars`.
 
 > **Note:** the documentation's own troubleshooting section prescribes this fix for this exact crash. It doesn't work. Revisit this note once `lcuda_aware_mpi` actually controls the behaviour it names, or is removed.
 
-I did, confirmed it was parsed by finding `LCUDA_AWARE_MPI=F` in `data/param2.nml`, and got the identical crash. The flag does not control the halo exchange. Pencil sends that namelist value to the DSL as a constant:
+I did, confirmed it was parsed by finding `LCUDA_AWARE_MPI=F` in `data/param2.nml`, and got the identical crash. The flag does not control the halo exchange. Pencil sends that namelist value to the DSL as a constant, in [`<pencil-dir>/src/gpu_astaroth.f90`](https://github.com/pencil-code/pencil-code/blob/master/src/gpu_astaroth.f90):
 
 ```fortran
 call copy_addr(lcuda_aware_mpi,p_par(11))   ! gpu_astaroth.f90:516
 ```
 
-while the halo exchange reads a different field, which the interface fills from a compile-time macro:
+while the halo exchange reads a different field, which the interface fills from a compile-time macro, in [`<pencil-dir>/src/astaroth/gpu_astaroth.cc`](https://github.com/pencil-code/pencil-code/blob/master/src/astaroth/gpu_astaroth.cc):
 
 ```cpp
 PCLoad(config, AC_use_cuda_aware_mpi, CUDA_AWARE_MPI);   // gpu_astaroth.cc:423
@@ -340,7 +342,7 @@ Collecting the above, this is the sequence that works. The software stack first:
 | Requirement | Why, and what breaks without it |
 |---|---|
 | CUDA toolkit (NVIDIA) or HIP (AMD) | The GPU backend. Under CUDA 13, expect to edit the hardcoded architecture list. |
-| CMake, 3.24 or newer | Astaroth's own `CMakeLists.txt` requires it. |
+| CMake, 3.24 or newer | [`<astaroth-dir>/CMakeLists.txt`](https://bitbucket.org/jpekkila/astaroth/src/8bc131850727a27ef0b4512edeb7fa46082238b2/CMakeLists.txt) requires it. |
 | `bison` 3.0 or newer, and `flex` | Used to build Astaroth's DSL compiler. `find_package(BISON 3.0 REQUIRED)` is the real constraint, so even an old system bison is usually fine. |
 | `python3` | Pencil transpiles its Fortran into Astaroth's DSL through a Python tool. |
 | An MPI library | Required even for a single GPU. Whether it is CUDA-aware decides one build setting. |
@@ -367,7 +369,7 @@ In `src/cparam.local`, `ncpus` becomes the number of GPUs, with `nprocx * nprocy
 pc_build --config-files=<compiler-config> --serial
 ```
 
-The `--serial` flag is what `samples/gputest/README` recommends for safety. To run:
+The `--serial` flag is what [`<pencil-dir>/samples/gputest/README`](https://github.com/pencil-code/pencil-code/blob/master/samples/gputest/README) recommends for safety. To run:
 
 ```bash
 export OMP_NUM_THREADS=8
@@ -396,7 +398,7 @@ Building the same problem twice, once with `GPU = gpu_astaroth` and once without
 
 I first compared against the `reference.out` shipped with the sample, before noticing it had been generated at a different decomposition: it differed from my single-rank run at `it = 0`, before a single timestep had been taken. A shipped reference is only a reference for the decomposition that produced it.
 
-What to expect is agreement, not bit-for-bit reproduction. My CPU and GPU runs tracked each other to about 0.05 per cent, with the largest excursion in a quantity that had just grown from zero, where a small absolute difference is a large relative one. Upstream's own auto-test excludes some samples for this reason, noting that CPU and GPU sums cannot be made to agree to the tolerance the test demands.
+What to expect is agreement, not bit-for-bit reproduction. My CPU and GPU runs tracked each other to about 0.05 per cent, with the largest excursion in a quantity that had just grown from zero, where a small absolute difference is a large relative one. Upstream's own [auto-test](https://github.com/pencil-code/pencil-code/blob/master/bin/pc_auto-test) excludes some samples for this reason, noting that CPU and GPU sums cannot be made to agree to the tolerance the test demands.
 
 Running the same sample on a second machine turned out to be a cheap and surprisingly strong check. The L4 and A100 runs, on different CUDA versions and different MPI stacks, agreed to every digit printed in the time series. Agreement that tight across two independent toolchains is hard to get by accident, and it did more to justify trusting the build than either single-machine comparison.
 
@@ -421,16 +423,16 @@ The third trap catches short runs specifically. Pencil's reported wall clock inc
 
 None of the five problems above required understanding the numerics. They were all in the plumbing, and most could be fixed at the source:
 
-- **Name the branch the code actually pins.** [`quick_start.tex`](https://github.com/pencil-code/pencil-code/blob/master/doc/quick-guide/quick_start.tex) and [`samples/gputest/README`](https://github.com/pencil-code/pencil-code/blob/master/samples/gputest/README) both say `develop`, and `master` pins something else. Since the pin has moved before, the documentation would age better by telling readers to query `.gitmodules` than by naming any branch.
+- **Name the branch the code actually pins.** [`<pencil-dir>/doc/quick-guide/quick_start.tex`](https://github.com/pencil-code/pencil-code/blob/master/doc/quick-guide/quick_start.tex) and [`<pencil-dir>/samples/gputest/README`](https://github.com/pencil-code/pencil-code/blob/master/samples/gputest/README) both say `develop`, and `master` pins something else. Since the pin has moved before, the documentation would age better by telling readers to query [`.gitmodules`](https://github.com/pencil-code/pencil-code/blob/master/.gitmodules) than by naming any branch.
 - **Drop `--remote` from the documented submodule command.** It selects the branch tip over the commit Pencil records, which is how a reader ends up linking against an Astaroth that has removed a library Pencil still asks for.
-- **Uncomment `-DOMPI_SKIP_MPICXX`.** The line and its explanatory comment are already in `src/astaroth/CMakeLists.txt`. Every OpenMPI build I tried needed it.
-- **Pass compilers to CMake explicitly.** Clearing `CC` to empty and letting CMake guess works on a workstation and fails on a cluster. Since the Makefile already decides that `mpicc` is the wrong answer, it may as well say what the right one is.
-- **Let the Pencil-side `CMakeLists.txt` follow the submodule's lead** on CUDA architectures. The submodule already chooses `native` or `all-major`; the hardcoded `60;61;70;80` in the wrapper is what breaks under CUDA 13.
+- **Uncomment `-DOMPI_SKIP_MPICXX`.** The line and its explanatory comment are already in [`<pencil-dir>/src/astaroth/CMakeLists.txt`](https://github.com/pencil-code/pencil-code/blob/master/src/astaroth/CMakeLists.txt). Every OpenMPI build I tried needed it.
+- **Pass compilers to CMake explicitly.** Clearing `CC` to empty and letting CMake guess works on a workstation and fails on a cluster. Since [`<pencil-dir>/src/astaroth/Makefile`](https://github.com/pencil-code/pencil-code/blob/master/src/astaroth/Makefile) already decides that `mpicc` is the wrong answer, it may as well say what the right one is.
+- **Let the Pencil-side [`<pencil-dir>/src/astaroth/CMakeLists.txt`](https://github.com/pencil-code/pencil-code/blob/master/src/astaroth/CMakeLists.txt) follow the submodule's lead** on CUDA architectures. [`<astaroth-dir>/CMakeLists.txt`](https://bitbucket.org/jpekkila/astaroth/src/8bc131850727a27ef0b4512edeb7fa46082238b2/CMakeLists.txt) already chooses `native` or `all-major`; the hardcoded `60;61;70;80` in the wrapper is what breaks under CUDA 13.
 - **Make `lcuda_aware_mpi` do something, or remove it.** A namelist flag that is parsed, echoed into `param2.nml`, and has no effect on the behaviour it names is worse than no flag at all, because it looks like the fix has been applied.
 
 ## Further reading
 
-- The GPU section of [`doc/quick-guide/quick_start.tex`](https://github.com/pencil-code/pencil-code/blob/master/doc/quick-guide/quick_start.tex) in the Pencil source tree, which is more current than anything on the website, and the accumulated notes in [`samples/gputest/README`](https://github.com/pencil-code/pencil-code/blob/master/samples/gputest/README).
+- The GPU section of [`<pencil-dir>/doc/quick-guide/quick_start.tex`](https://github.com/pencil-code/pencil-code/blob/master/doc/quick-guide/quick_start.tex), which is more current than anything on the website, and the accumulated notes in [`<pencil-dir>/samples/gputest/README`](https://github.com/pencil-code/pencil-code/blob/master/samples/gputest/README).
 - [Running Pencil-Code on Dardel GPUs](https://pencil-code.nordita.org/doc/GPUs/PC_on_Dardel_2026-04-20.pdf), notes by Vinay Kumar: the only end-to-end recipe written by a user rather than a developer, though it targets AMD hardware on a Cray system.
 - [Introduction to PC-A](https://pencil-code.nordita.org/doc/GPUs/Presentation3.pdf), a developer presentation on how the Pencil and Astaroth coupling works.
 - Pekkila, J., Rheinhardt, M., and Korpi-Lagg, M. J. (2026). GPU-Accelerated Test-Field Method for Astrophysical Magnetohydrodynamics and Turbulence. The primary reference for Astaroth and its domain-specific language.
