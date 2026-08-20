@@ -35,7 +35,7 @@ The table below outlines the software stack that CPU and GPU builds rely on.
 | Build system: CMake (3.24+) | | x | Required by the `CMakeLists.txt` in Astaroth. |
 | Parser and lexer generators: `bison` (3.0+) and `flex` | | x | Used to build the Astaroth DSL compiler. |
 | `python3` | | x | To transpile the Fortran code in Pencil into the DSL used by Astaroth. |
-| C compiler | `mpicc` | `mpicc` and `cc` | Pencil and Astaroth rely on different C compilers. While Pencil uses `mpicc`, Astaroth clears `CC` before invoking CMake, which then auto-detects `cc`; see [Issue 3](#gpu-build-and-runtime-issues). |
+| C compiler | `mpicc` | `mpicc` and `cc` | Pencil and Astaroth rely on different C compilers. While Pencil uses `mpicc`, Astaroth clears the `CC` environment variable before invoking CMake, which then auto-detects `cc`; see [Issue 3](#gpu-build-and-runtime-issues). |
 
 ### On CPU
 
@@ -196,6 +196,8 @@ Astaroth outputs its build logs to `<run-dir>/src/astaroth/ac_build.log`, rather
 
 ### Issue 1: Pencil declares the wrong name
 
+**Status:** Resolved; fixed upstream in commit `6095341` (2026-06-18).
+
 My first GPU build that had used Pencil checked out at commit `a487de49` (2026-05-18, notably before 2026-06-18), had failed inside the Astaroth DSL compiler with the following error message:
 
 ```text
@@ -215,10 +217,13 @@ build:  Pencil Fortran code ------> Pencil DSL ------> compiled GPU kernels
 
 Commit `6095341` (2026-06-18) later patched this; however, rather than correcting the declaration to the same name that the transpiler already produces, an alias was introduced: `#define F_GLOBAL_BX_EXT F_GLOBAL_EXT_BX` (in the same file). While this corrects the issue, in my opinion, this is the wrong solution and needs to be fixed properly. I say this because the transpiler already produces and references `F_GLOBAL_BX_EXT` consistently, so this indirection only introduces (a lot of) confusion. It turns out, though, that this is not an isolated issue: `fieldecs.h` holds 43 aliases of this exact same flavour, each to connect a variable name that the transpiler produces with a slightly different name in Pencil.
 
-- [ ] Recommendation: for now, use a version of Pencil from after 2026-06-18 (`6095341`).
-- [ ] Recommendation: fix the declaration in `fieldecs.h` to match the name the transpiler already produces, rather than aliasing around it.
+For the time being the fix is to use a version of Pencil from after 2026-06-18 (`6095341`).
+
+- [ ] Recommendation: fix the declarations in `fieldecs.h` to match the name the transpiler already produces, rather than aliasing around it.
 
 ### Issue 2: `--remote` fetches the latest commit, not the pinned commit
+
+**Status:** Unresolved; depends on what has changed upstream.
 
 As it stands, the documentation recommends adding Astaroth as a submodule in quite a fragile way. Specifically, both [`<pencil-dir>/doc/quick-guide/quick_start.tex`](https://github.com/pencil-code/pencil-code/blob/master/doc/quick-guide/quick_start.tex) and [`<pencil-dir>/samples/gputest/README`](https://github.com/pencil-code/pencil-code/blob/master/samples/gputest/README) recommend:
 
@@ -234,63 +239,83 @@ The fix is to check out the exact commit Pencil records instead of the tip of th
 git submodule update --init --recursive
 ```
 
-- [ ] Recommendation: update the documentation under [`<pencil-dir>/doc/quick-guide/quick_start.tex`](https://github.com/pencil-code/pencil-code/blob/master/doc/quick-guide/quick_start.tex) and [`<pencil-dir>/samples/gputest/README`](https://github.com/pencil-code/pencil-code/blob/master/samples/gputest/README) to use `git submodule update --init --recursive` instead of `--remote`.
+- [ ] Recommendation: update the documentation under [`<pencil-dir>/doc/quick-guide/quick_start.tex`](https://github.com/pencil-code/pencil-code/blob/master/doc/quick-guide/quick_start.tex) and [`<pencil-dir>/samples/gputest/README`](https://github.com/pencil-code/pencil-code/blob/master/samples/gputest/README) to use `git submodule update --init --recursive`.
 
 ### Issue 3: CMake picks a C compiler that cannot compile
 
-On the cluster, the Astaroth build failed at the very first step, the CMake check that the C compiler works:
+**Status:** Unresolved; reproduces on clusters where `cc` is tied to a fixed system compiler independent of loaded modules (confirmed on a PBS cluster), not on a personal machine, where `cc` is a symlink to gcc.
+
+After fixing the previous issues, the Astaroth build failed at its very first step (CMake trying to compile a test program with the C compiler) with the following error message:
 
 ```text
 cc: error trying to exec 'cc1': execvp: No such file or directory
 ```
 
-This one took me four build jobs to pin down, and the cause is a three-link chain. The Pencil MPI configuration, in [`config/mpi/default.conf`](https://github.com/pencil-code/pencil-code/blob/master/config/mpi/default.conf), sets the C compiler to the MPI wrapper:
+The cause is a three-link chain. The Pencil MPI configuration, in [`config/mpi/default.conf`](https://github.com/pencil-code/pencil-code/blob/master/config/mpi/default.conf), sets the C compiler to the MPI wrapper:
 
 ```makefile
-CC = mpicc
+line 12: CC = mpicc
 ```
 
-[`<pencil-dir>/src/astaroth/Makefile`](https://github.com/pencil-code/pencil-code/blob/master/src/astaroth/Makefile) then deliberately clears it, with a comment explaining why:
+However, [`<pencil-dir>/src/astaroth/Makefile`](https://github.com/pencil-code/pencil-code/blob/master/src/astaroth/Makefile) then deliberately clears it, with a comment explaining why:
 
 ```makefile
-# TP: mpicc does not work nicely with CMake.
-#     Better to let CMake choose the compiler itself
-ifeq ($(CC),mpicc)
-  override CC =
-endif
+line 131: # TP: mpicc does not work nicely with CMake.
+line 132: #     Better to let CMake choose the compiler itself
+line 133: ifeq ($(CC),mpicc)
+line 134:   override CC =
+line 135: endif
 ```
 
-and its `cmake` invocations name no compiler at all, so CMake falls back to searching for a bare `cc`. The subtlety is that `CC` is now exported and **empty**, which CMake does not treat the same as unset.
+and since the `CC` environment variable is now both exported and cleared (not unset), and the calls to `cmake` in that Makefile never specify `-DCMAKE_C_COMPILER` either, CMake falls back to searching for `cc`.
 
-On a personal machine `cc` is a symlink to gcc and nobody notices. On a cluster it is often a wrapper that dispatches to whichever compiler module is loaded, and when it cannot find its backend, the build stops before anything interesting happens. Two things made this hard to chase. The same configure step succeeded on the login node, because there `CC` was genuinely unset rather than empty, so CMake searched and found gcc through the loaded module. And putting a shim earlier on `PATH` did not help while the shim was a symlink, because these compiler wrappers dispatch on the name they are invoked as, so a symlink called `cc` routes straight back to the broken wrapper.
+On a personal machine `cc` is a symlink to gcc, so this goes unnoticed. However, on a cluster `cc` is often tied to a fixed system compiler, regardless of which module a user has selected, and when that compiler cannot find its backend, the build stops before anything interesting happens.
 
-What worked was to stop letting CMake guess, by naming the compilers in both `cmake` invocations in [`<pencil-dir>/src/astaroth/Makefile`](https://github.com/pencil-code/pencil-code/blob/master/src/astaroth/Makefile):
+What solved this issue was to stop letting CMake guess, and instead to directly specify compilers in both calls to `cmake` in [`<pencil-dir>/src/astaroth/Makefile`](https://github.com/pencil-code/pencil-code/blob/master/src/astaroth/Makefile):
 
 ```makefile
-cmake -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ ...
+lines 144, 181: cmake -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ ...
 ```
 
-- [ ] Recommendation: name the compilers explicitly in the `cmake` invocations in [`<pencil-dir>/src/astaroth/Makefile`](https://github.com/pencil-code/pencil-code/blob/master/src/astaroth/Makefile), rather than clearing `CC` and leaving CMake to guess.
+- [ ] Recommendation: name the compilers explicitly in the calls to `cmake` in [`<pencil-dir>/src/astaroth/Makefile`](https://github.com/pencil-code/pencil-code/blob/master/src/astaroth/Makefile), rather than clearing the `CC` environment variable and leaving CMake to guess.
 
-### Issue 4: CUDA architectures the toolkit no longer accepts
+### Issue 4: hardcoded CUDA architecture list goes stale
 
-[`<pencil-dir>/src/astaroth/CMakeLists.txt`](https://github.com/pencil-code/pencil-code/blob/master/src/astaroth/CMakeLists.txt) hardcodes the target GPU architectures:
+**Status:** Unresolved; prevents `CMAKE_BUILD_TYPE=Release` (the default configuration) builds from compiling on CUDA 13+.
+
+[`<pencil-dir>/src/astaroth/CMakeLists.txt`](https://github.com/pencil-code/pencil-code/blob/master/src/astaroth/CMakeLists.txt) hardcodes a fixed list of GPU architectures to compile for, one entry per compute capability:
 
 ```cmake
-set(CMAKE_CUDA_ARCHITECTURES "60;61;70;80")
+line 65: set(CMAKE_CUDA_ARCHITECTURES "60;61;70;80")
 ```
 
-On the workstation, running CUDA 13, this cannot compile at all, and not because of the card: CUDA 13 dropped compute capabilities 6.0, 6.1 and 7.0, so three of the four entries name targets the toolkit refuses. I replaced the list with the compute capability of the card I was on, which `nvidia-smi --query-gpu=compute_cap --format=csv` reports.
+This list is stale in two compounding ways: (i) it does not include newer architectures, like the compute capability of the two cards I tested on (`8.6` and `8.9`), and (ii) with CUDA 13+, three of the entries (`6.0`, `6.1`, `7.0`) are no longer valid targets. A consequence of the second part of the problem is that `CMAKE_CUDA_ARCHITECTURES` compiles every listed target together in one `nvcc` call, where even a single unsupported entry stops the whole build (here there are three).
 
-On the cluster, running CUDA 12, the same line compiled untouched, and an A100 at 8.0 is in the list already. So this is a toolkit-version problem rather than a Pencil-wide one, and it will become universal as sites move to CUDA 13.
-
-[`<astaroth-dir>/CMakeLists.txt`](https://bitbucket.org/jpekkila/astaroth/src/8bc131850727a27ef0b4512edeb7fa46082238b2/CMakeLists.txt) is more modern here, choosing `native` or `all-major` rather than a fixed list, and it logged `all-major` on the cluster. It is the Pencil-side wrapper that is stale, and both are built.
-
-- [ ] Recommendation: let the Pencil-side [`<pencil-dir>/src/astaroth/CMakeLists.txt`](https://github.com/pencil-code/pencil-code/blob/master/src/astaroth/CMakeLists.txt) follow the lead of the submodule on CUDA architectures, choosing `native` or `all-major` instead of a hardcoded list.
+- [ ] Recommendation: let the Pencil-side [`<pencil-dir>/src/astaroth/CMakeLists.txt`](https://github.com/pencil-code/pencil-code/blob/master/src/astaroth/CMakeLists.txt) follow the lead of [`<astaroth-dir>/CMakeLists.txt`](https://bitbucket.org/jpekkila/astaroth/src/8bc131850727a27ef0b4512edeb7fa46082238b2/CMakeLists.txt) which avoids this problem entirely by choosing `native` or `all-major` rather than naming a fixed list of supported compute capabilities.
 
 ### Issue 5: Missing MPI C++ bindings
 
-Once the Astaroth library built, the Fortran link failed:
+**Status:** Unresolved; affects every system tested.
+
+Astaroth exposes an interface library that inherits deprecated C++ bindings in `mpi.h` that OpenMPI still ships, behind a guard that is on by default:
+
+```c
+line 172: #define OMPI_BUILD_CXX_BINDINGS 1
+...
+line 2885: #if !defined(OMPI_SKIP_MPICXX) && OMPI_BUILD_CXX_BINDINGS && !OMPI_BUILDING
+line 2887: #include "openmpi/ompi/mpi/cxx/mpicxx.h"
+```
+
+The issue is that the following lines in [`<pencil-dir>/src/astaroth/CMakeLists.txt`](https://github.com/pencil-code/pencil-code/blob/master/src/astaroth/CMakeLists.txt) are commented out:
+
+```cmake
+line 25: #set(COMMON_FLAGS "-DOMPI_SKIP_MPICXX -Wall -Wextra -Wdouble-promotion -Wfloat-conversion -Wshadow -Wno-unused-result")
+line 26: #set(COMMON_FLAGS "-DOMPI_SKIP_MPICXX -Wall -Wno-unused-variable -Wno-unused-parameter -Wno-unused-function -Wno-#pragma-messages -Wno-extra-tokens -Wdouble-promotion -Wfloat-conversion -Wshadow -Wno-unused-result")
+line 27: #set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} ${COMMON_FLAGS}")
+line 28: #set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${COMMON_FLAGS}")
+```
+
+despite `-DOMPI_SKIP_MPICXX` forcing OpenMPI to use the C interface (not deprecated). The consequence was that once the Astaroth library built, the Fortran link failed with:
 
 ```text
 libastaroth_dbl.so: undefined reference to `ompi_mpi_cxx_op_intercept'
@@ -298,24 +323,15 @@ libastaroth_dbl.so: undefined reference to `MPI::Datatype::Free()'
 libastaroth_dbl.so: undefined reference to `MPI::Comm::Comm()'
 ```
 
-OpenMPI still ships the deprecated C++ bindings in `mpi.h`, behind a guard that is on by default:
+Two solutions exist: (i) restoring the commented-out CMakeLists.txt lines, so the build uses the C interface, or (ii) linking with `-lmpi_cxx`, so the C++ symbols resolve instead. I opted for the first solution.
 
-```c
-#define OMPI_BUILD_CXX_BINDINGS 1
-...
-#if !defined(OMPI_SKIP_MPICXX) && OMPI_BUILD_CXX_BINDINGS && !OMPI_BUILDING
-#include "openmpi/ompi/mpi/cxx/mpicxx.h"
-```
+- [ ] Recommendation: uncomment lines 25-28 in [`<pencil-dir>/src/astaroth/CMakeLists.txt`](https://github.com/pencil-code/pencil-code/blob/master/src/astaroth/CMakeLists.txt).
 
-so the Astaroth interface library picks up `MPI::` symbols, and the Pencil link line never adds `-lmpi_cxx` to resolve them. The fix is already in [`<pencil-dir>/src/astaroth/CMakeLists.txt`](https://github.com/pencil-code/pencil-code/blob/master/src/astaroth/CMakeLists.txt), sitting inside a commented-out line whose own comment explains it, that `-DOMPI_SKIP_MPICXX` forces OpenMPI to use the C interface. Restoring that definition was enough.
+### Issue 6: `lcuda_aware_mpi` is parsed but not wired to GPU behaviour
 
-I tested this rather than assuming it, by building the same sample twice on the cluster, once with the definition and once without. Without it the link failed exactly as above; with it the build completed. The same failure appeared on both machines, across OpenMPI 4.1.2 and 4.1.7, so this is one to expect rather than a local quirk.
+**Status:** Unresolved; only confirmed on a personal machine so far.
 
-- [ ] Recommendation: uncomment `-DOMPI_SKIP_MPICXX` in [`<pencil-dir>/src/astaroth/CMakeLists.txt`](https://github.com/pencil-code/pencil-code/blob/master/src/astaroth/CMakeLists.txt) by default; every OpenMPI build tested needed it.
-
-### Issue 6: A segmentation fault after GPU initialisation
-
-On the workstation the build finally succeeded, and the run died on the first timestep, immediately after Astaroth reported itself ready:
+On a personal machine the build finally succeeded, and the run died on the first timestep, immediately after Astaroth reported itself ready:
 
 ```text
 DONE initializeGPU
@@ -338,20 +354,20 @@ ompi_info --parsable --all | grep mpi_built_with_cuda_support
 I did, confirmed it was parsed by finding `LCUDA_AWARE_MPI=F` in `data/param2.nml`, and got the identical crash. The flag does not control the halo exchange. Pencil sends that namelist value to the DSL as a constant, in [`<pencil-dir>/src/gpu_astaroth.f90`](https://github.com/pencil-code/pencil-code/blob/master/src/gpu_astaroth.f90):
 
 ```fortran
-call copy_addr(lcuda_aware_mpi,p_par(11))   ! gpu_astaroth.f90:516
+line 516: call copy_addr(lcuda_aware_mpi,p_par(11))
 ```
 
 while the halo exchange reads a different field, which the interface fills from a compile-time macro, in [`<pencil-dir>/src/astaroth/gpu_astaroth.cc`](https://github.com/pencil-code/pencil-code/blob/master/src/astaroth/gpu_astaroth.cc):
 
 ```cpp
-PCLoad(config, AC_use_cuda_aware_mpi, CUDA_AWARE_MPI);   // gpu_astaroth.cc:423
+line 423: PCLoad(config, AC_use_cuda_aware_mpi, CUDA_AWARE_MPI);
 ```
 
 ```makefile
-CUDA_AWARE_MPI ?= ON            # src/astaroth/Makefile:125
+line 125: CUDA_AWARE_MPI ?= ON
 ```
 
-So the choice is fixed when the code is built, and no runtime setting can change it. Because the macro is set with `?=`, exporting it before building does work:
+So the choice is fixed when the code is built, and no runtime setting can change it. Because the Makefile variable is set with `?=`, setting the `CUDA_AWARE_MPI` environment variable before building overrides it:
 
 ```bash
 export CUDA_AWARE_MPI=OFF
