@@ -223,7 +223,7 @@ For the time being the fix is to use a version of Pencil from after 2026-06-18 (
 
 ### Issue 2: `--remote` fetches the latest commit, not the pinned commit
 
-**Status:** Unresolved; depends on what has changed upstream.
+**Status:** Unresolved; depends on what has changed upstream on Astaroth.
 
 As it stands, the documentation recommends adding Astaroth as a submodule in quite a fragile way. Specifically, both [`<pencil-dir>/doc/quick-guide/quick_start.tex`](https://github.com/pencil-code/pencil-code/blob/master/doc/quick-guide/quick_start.tex#L476) (line 476) and [`<pencil-dir>/samples/gputest/README`](https://github.com/pencil-code/pencil-code/blob/master/samples/gputest/README#L18) (line 18) recommend:
 
@@ -243,7 +243,7 @@ git submodule update --init --recursive
 
 ### Issue 3: CMake picks a C compiler that cannot compile
 
-**Status:** Unresolved; reproduces on clusters where `cc` is tied to a fixed system compiler independent of loaded modules (confirmed on a PBS cluster), not on a machine, where `cc` is a symlink to gcc.
+**Status:** Unresolved; reproduces on clusters where `cc` is tied to a fixed system compiler independent of loaded modules (confirmed on a PBS cluster), not on a machine where `cc` is a symlink to gcc.
 
 After fixing the previous issues, the Astaroth build failed at its very first step (CMake trying to compile a test program with the C compiler) with the following error message:
 
