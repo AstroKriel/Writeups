@@ -1,7 +1,7 @@
 ---
 title: Building the Pencil Code for GPU jobs
 date_created: 2026-08-18
-date_updated: 2026-08-18
+date_updated: 2026-08-20
 draft: true
 ---
 
@@ -30,7 +30,7 @@ The table below outlines the software stack that CPU and GPU builds rely on.
 |---|---|---|---|
 | MPI-wrapped Fortran compiler: `mpif90` | x | x | To build Pencil. |
 | HDF5 | x | x | Only if `IO = io_hdf5` is enabled. |
-| Compiler: `nvcc` (NVIDIA) or `hipcc` (AMD) | | x | Compiles the GPU device code. Under CUDA 13, expect to edit the hardcoded architecture list. |
+| Compiler: `nvcc` (NVIDIA) or `hipcc` (AMD) | | x | Compiles the GPU device code. Under CUDA 13, expect to edit the hardcoded architecture list; see [Issue 4](#gpu-build-and-runtime-issues). |
 | Runtime library: `CUDA::cudart_static` (NVIDIA) or `hip::host` (AMD) | | x | The GPU runtime API Astaroth links against. |
 | Build system: CMake (3.24+) | | x | Required by the `CMakeLists.txt` in Astaroth. |
 | Parser and lexer generators: `bison` (3.0+) and `flex` | | x | Used to build the Astaroth DSL compiler. |
@@ -130,7 +130,7 @@ The CPU build and run steps that need to be repeated for each simulation, remain
 
 #### Step 2: Prepare a run directory
 
-`src/Makefile.local` needs two lines to be added (one to compile in the GPU code, and one to enable the OpenMP threading used in step 5):
+`src/Makefile.local` needs these two lines present (one to compile in the GPU code, and one to enable the OpenMP threading used in step 5); some samples, like `decay-reconnection`, already include them, so check before adding:
 
 ```makefile
 GPU = gpu_astaroth
@@ -192,7 +192,7 @@ The first GPU run in a work directory spends several minutes before the simulati
 
 ## GPU build and runtime issues
 
-Astaroth outputs its build logs to `<run-dir>/src/astaroth/ac_build.log`, rather than the Pencil output stream. A build failure in Astaroth will therefore only show up in the Pencil log as a generic, uninformative `make` error, with the useful error message output to `ac_build.log`. Four of the five failures below were build failures that were diagnosed by looking at `ac_build.log`.
+Astaroth outputs its build logs to `<run-dir>/src/astaroth/ac_build.log`, rather than the Pencil output stream. A build failure in Astaroth will therefore only show up in the Pencil log as a generic, uninformative `make` error, with the useful error message output to `ac_build.log`. Five of the six issues below are build failures; the last is a runtime crash.
 
 ### Issue 1: Pencil declares the wrong name
 
@@ -370,3 +370,5 @@ Since `CUDA_AWARE_MPI` is baked into the build, the workaround is to export `CUD
 ```bash
 export CUDA_AWARE_MPI=OFF
 ```
+
+This only matters where the MPI library genuinely lacks CUDA-aware support; where it is available, leaving `CUDA_AWARE_MPI` at its default `ON` runs without issue.
