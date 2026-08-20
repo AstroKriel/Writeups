@@ -359,7 +359,7 @@ That macro defaults to `ON` in [`<pencil-dir>/src/astaroth/Makefile`](https://gi
 line 125: CUDA_AWARE_MPI ?= ON
 ```
 
-Therefore `lcuda_aware_mpi` is dead code that looks like a potential fix, but it is a red herring.
+Therefore `lcuda_aware_mpi` is dead code that looks like a potential fix, but it proves to be a red herring.
 
 - [ ] Recommendation: remove the dead `lcuda_aware_mpi` flag from [`<pencil-dir>/src/gpu_astaroth.f90`](https://github.com/pencil-code/pencil-code/blob/master/src/gpu_astaroth.f90#L92) (line 92). Pencil itself deliberately moved away from it: commits [`58e30651`](https://github.com/pencil-code/pencil-code/commit/58e30651986a041f7d7cce9174793e4289154baf) and [`47380e2a`](https://github.com/pencil-code/pencil-code/commit/47380e2a3e523c26e3293bb36aae1c9e5df1ba2b), both from 2026-05-19, switched the code and docs to the compile-time `CUDA_AWARE_MPI` macro instead; the namelist flag was simply never deleted.
 
