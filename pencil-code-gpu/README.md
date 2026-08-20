@@ -80,9 +80,9 @@ cd <run-dir>
 mkdir -p data
 ```
 
-#### Step 3: Link the codebase
+#### Step 3: Symlink the codebase
 
-`pc_setupsrc` creates `<run-dir>/src/`, then fills it with symlinks back to `PENCIL_HOME`, choosing what to link based on `Makefile.local`:
+`pc_setupsrc` creates `<run-dir>/src/`, then fills it with symlinks back to `PENCIL_HOME`, choosing what to symlink based on `Makefile.local`:
 
 ```bash
 pc_setupsrc
@@ -95,6 +95,11 @@ pc_setupsrc
 ```bash
 pc_build --config-files=<compiler-config>
 ```
+
+The compile and linking steps are:
+
+1. `compile(Pencil Fortran code) -> Pencil objects`
+2. `link(Pencil objects) -> start.x and run.x`
 
 The full list of options for `<compiler-config>` is under [`<pencil-dir>/config/compilers/`](https://github.com/pencil-code/pencil-code/tree/master/config/compilers).
 
@@ -146,7 +151,12 @@ The edits that I discuss [later in this article](#gpu-build-and-runtime-issues) 
 pc_build --config-files=<compiler-config> --serial
 ```
 
-> **Note:** A key new step in this build is the conversion of the Pencil Fortran code into the Astaroth DSL via [`<pencil-dir>/src/astaroth/transpile.py`](https://github.com/pencil-code/pencil-code/blob/master/src/astaroth/transpile.py).
+When building on GPU, a key new step is the conversion of the Pencil Fortran code into the Astaroth DSL via [`<pencil-dir>/src/astaroth/transpile.py`](https://github.com/pencil-code/pencil-code/blob/master/src/astaroth/transpile.py). This code is then further compiled into GPU kernels that interface with Astaroth. The build steps are:
+
+1. `compile(Pencil Fortran code) -> Pencil objects`
+2. `link(Pencil objects) -> start.x and run.x`
+3. `transpile(Pencil Fortran code) -> Pencil DSL`
+4. `DSL compile(Pencil DSL) -> compiled GPU kernels`
 
 #### Step 5: Run
 
@@ -194,9 +204,7 @@ Assignment: ac_transformed_pencil_bb.x=ac_transformed_pencil_bb.x+b_ext_84_85_10
 Var: F_GLOBAL_BX_EXT
 ```
 
-It turns out that this was because `F_GLOBAL_BX_EXT` was a variable name that Pencil never declared (in this version), yet Astaroth expected it. Tracing the git history revealed that commit `81f9e6a4` (2025-09-08) edited [`<pencil-dir>/src/astaroth/DSL/fieldecs.h`](https://github.com/pencil-code/pencil-code/blob/master/src/astaroth/DSL/fieldecs.h) and declared the quantity under a different name: `F_GLOBAL_EXT_BX`. This is what caused the issue; commit `6095341` (2026-06-18) later patched it. However, rather than patching this by correcting the declaration to the same name the transpiler already produces, an alias was introduced: `#define F_GLOBAL_BX_EXT F_GLOBAL_EXT_BX` in the same file. While this corrects the issue, in my opinion, this is the wrong solution and needs to be fixed properly. I say this because the transpiler already produces and references `F_GLOBAL_BX_EXT` consistently, so this indirection only introduces (a lot of) confusion. It turns out, though, that this is not an isolated issue: `fieldecs.h` holds 43 aliases of this exact same flavour, each to connect a variable name that the transpiler produces with a slightly different name in Pencil.
-
-The GPU build has two separate stages, both of which complete before the simulation ever starts:
+It turns out that this was because `F_GLOBAL_BX_EXT` was a variable name that Pencil never declared (in this version), yet Astaroth expected it. Tracing the git history revealed that commit `81f9e6a4` (2025-09-08) edited [`<pencil-dir>/src/astaroth/DSL/fieldecs.h`](https://github.com/pencil-code/pencil-code/blob/master/src/astaroth/DSL/fieldecs.h) and declared the quantity under a different name, `F_GLOBAL_EXT_BX`. This caused the issue at the second of the two build stages, after the Pencil Fortran code has already been converted to DSL:
 
 ```text
                           transpiler        DSL compiler
@@ -205,26 +213,27 @@ build:  Pencil Fortran code ------> Pencil DSL ------> compiled GPU kernels
                                               fieldecs.h
 ```
 
-The fix for the time being is to use a Pencil checkout from after 2026-06-18 (`6095341`).
+Commit `6095341` (2026-06-18) later patched this; however, rather than correcting the declaration to the same name that the transpiler already produces, an alias was introduced: `#define F_GLOBAL_BX_EXT F_GLOBAL_EXT_BX` (in the same file). While this corrects the issue, in my opinion, this is the wrong solution and needs to be fixed properly. I say this because the transpiler already produces and references `F_GLOBAL_BX_EXT` consistently, so this indirection only introduces (a lot of) confusion. It turns out, though, that this is not an isolated issue: `fieldecs.h` holds 43 aliases of this exact same flavour, each to connect a variable name that the transpiler produces with a slightly different name in Pencil.
 
-### Issue 2: `--remote` fetches the tip, not the pinned commit
+For the time being the fix is to use a version of Pencil from after 2026-06-18 (`6095341`).
 
-Both [`<pencil-dir>/doc/quick-guide/quick_start.tex`](https://github.com/pencil-code/pencil-code/blob/master/doc/quick-guide/quick_start.tex) and [`<pencil-dir>/samples/gputest/README`](https://github.com/pencil-code/pencil-code/blob/master/samples/gputest/README) say to check out the `develop` branch, and the Pencil `master` branch does not pin `develop`. Rather than trust any branch name, including the one I would write here, it is better to ask the repository what it pins:
+### Issue 2: `--remote` fetches the latest commit, not the pinned commit
+
+As it stands, the documentation recommends adding Astaroth as a submodule in quite a fragile way. Specifically, both [`<pencil-dir>/doc/quick-guide/quick_start.tex`](https://github.com/pencil-code/pencil-code/blob/master/doc/quick-guide/quick_start.tex) and [`<pencil-dir>/samples/gputest/README`](https://github.com/pencil-code/pencil-code/blob/master/samples/gputest/README) recommend:
 
 ```bash
-git config --file .gitmodules --get submodule.src/astaroth/submodule.branch
-git ls-tree HEAD src/astaroth/submodule
+git submodule update --init --remote
 ```
 
-The first prints the branch Pencil expects, which in August 2026 was `pencil-a`. The second prints the exact commit Pencil records, which is the one its Fortran code was built against. Taking the recorded commit, and recursing because Astaroth has a nested submodule of its own that a shallow update leaves empty, was enough to fix this:
+but this checks out the latest commit on the branch Astaroth tracks, which is a moving target, rather than the specific commit that Pencil actually pins and was built against. This is an issue, because Astaroth is a separate codebase, and its changes do not take Pencil into consideration. On the day I tried this, Astaroth had dropped the library `-lkernels` that the Pencil `Makefile.src` still expected at the linking step, and thus my build failed unexpectedly.
+
+The fix is to check out the exact commit Pencil records instead of the tip of the tracked branch:
 
 ```bash
 git submodule update --init --recursive
 ```
 
-The documentation prescribes `--remote` here, and following it is what broke my first build on the correct branch. `--remote` takes the tip of the tracked branch, which can be days ahead of what Pencil links against. On the day I tried it the Astaroth tip carried a commit whose message was literally "kernels lib not used anymore", while the Pencil `Makefile.src` still had `-lkernels` on its link line.
-
-> **Note:** this is wrong in the documentation itself, not just missing from it. Both [`<pencil-dir>/doc/quick-guide/quick_start.tex`](https://github.com/pencil-code/pencil-code/blob/master/doc/quick-guide/quick_start.tex) and [`<pencil-dir>/samples/gputest/README`](https://github.com/pencil-code/pencil-code/blob/master/samples/gputest/README) say `git checkout develop` and `git submodule update --init --remote`. Revisit this note once upstream corrects it.
+I recommend that the documentation under [`<pencil-dir>/doc/quick-guide/quick_start.tex`](https://github.com/pencil-code/pencil-code/blob/master/doc/quick-guide/quick_start.tex) and [`<pencil-dir>/samples/gputest/README`](https://github.com/pencil-code/pencil-code/blob/master/samples/gputest/README) be updated to use this command instead.
 
 ### Issue 3: CMake picks a C compiler that cannot compile
 
