@@ -35,7 +35,7 @@ The table below outlines the software stack that CPU and GPU builds rely on.
 | Build system: CMake (3.24+) | | x | Required by the `CMakeLists.txt` in Astaroth. |
 | Parser and lexer generators: `bison` (3.0+) and `flex` | | x | Used to build the Astaroth DSL compiler. |
 | `python3` | | x | To transpile the Fortran code in Pencil into the DSL used by Astaroth. |
-| C compiler | `mpicc` | `mpicc` and `cc` | Pencil and Astaroth rely on different C compilers. While Pencil uses `mpicc`, Astaroth clears `CC` before invoking CMake, which then auto-detects `cc`; see [Issue 2](#gpu-build-and-runtime-issues). |
+| C compiler | `mpicc` | `mpicc` and `cc` | Pencil and Astaroth rely on different C compilers. While Pencil uses `mpicc`, Astaroth clears `CC` before invoking CMake, which then auto-detects `cc`; see [Issue 3](#gpu-build-and-runtime-issues). |
 
 ### On CPU
 
@@ -117,7 +117,7 @@ git submodule update --init --recursive
 
 This lands at `<astaroth-dir> = <pencil-dir>/src/astaroth/submodule`, and as with cloning Pencil, only needs to be run once.
 
-> **Note:** the version of Astaroth that is pinned in `.gitmodules` is the one that should be checked out; see [Issue 1](#gpu-build-and-runtime-issues) for why.
+> **Note:** the version of Astaroth that is pinned in `.gitmodules` is the one that should be checked out; see [Issue 2](#gpu-build-and-runtime-issues) for why.
 
 > **Note:** not every physics module in Pencil supports running on GPU. Therefore, before building for GPU, check that all of the relevant modules are supported: the exclusion list lives in [`<pencil-dir>/src/gpu_astaroth.f90`](https://github.com/pencil-code/pencil-code/blob/master/src/gpu_astaroth.f90). Enabling a CPU-only module still compiles, but `start.x`/`run.x` fails immediately with a `fatal_error` when it runs. The list of modules that are routinely tested on GPU are those tagged with `@gpu_tests` in [`<pencil-dir>/bin/pc_auto-test`](https://github.com/pencil-code/pencil-code/blob/master/bin/pc_auto-test). Moreover, some of the Pencil diagnostics are implemented in a way that the Astaroth transpiler cannot carry over, so enabling them will yield diagnostics that silently report zero.
 
@@ -184,13 +184,9 @@ The first GPU run in a work directory spends several minutes before the simulati
 
 Astaroth outputs its build logs to `<run-dir>/src/astaroth/ac_build.log`, rather than the Pencil output stream. A build failure in Astaroth will therefore only show up in the Pencil log as a generic, uninformative `make` error, with the useful error message output to `ac_build.log`. Four of the five failures below were build failures that were diagnosed by looking at `ac_build.log`.
 
-### Issue 1: The branch the documentation names is not the one Pencil pins
+### Issue 1: Pencil declares the wrong name
 
-Both of the following issues arose from the same root cause: the documented install instructions never tell the user to check out the specific commit of Astaroth that is pinned in the Pencil `.gitmodules`.
-
-#### Issue 1.1: The documented branch is not the one Pencil pins
-
-My first GPU build failed inside the Astaroth DSL compiler:
+My first GPU build that had used Pencil checked out at commit `a487de49` (2026-05-18, notably before 2026-06-18), had failed inside the Astaroth DSL compiler with the following error message:
 
 ```text
 FATAL AC ERROR: Undeclared variable or function used on the right hand side of an assignment
@@ -198,30 +194,29 @@ Assignment: ac_transformed_pencil_bb.x=ac_transformed_pencil_bb.x+b_ext_84_85_10
 Var: F_GLOBAL_BX_EXT
 ```
 
-where `F_GLOBAL_BX_EXT` is an f-array slot that Pencil registers only when a runtime flag is set, and whose use in the Fortran code is guarded to match:
+It turns out that this was because `F_GLOBAL_BX_EXT` was a variable name that Pencil never declared (in this version), yet Astaroth expected it. Tracing the git history revealed that commit `81f9e6a4` (2025-09-08) edited [`<pencil-dir>/src/astaroth/DSL/fieldecs.h`](https://github.com/pencil-code/pencil-code/blob/master/src/astaroth/DSL/fieldecs.h) and declared the quantity under a different name: `F_GLOBAL_EXT_BX`. This is what caused the issue; commit `6095341` (2026-06-18) later patched it. However, rather than patching this by correcting the declaration to the same name the transpiler already produces, an alias was introduced: `#define F_GLOBAL_BX_EXT F_GLOBAL_EXT_BX` in the same file. While this corrects the issue, in my opinion, this is the wrong solution and needs to be fixed properly. I say this because the transpiler already produces and references `F_GLOBAL_BX_EXT` consistently, so this indirection only introduces (a lot of) confusion. It turns out, though, that this is not an isolated issue: `fieldecs.h` holds 43 aliases of this exact same flavour, each to connect a variable name that the transpiler produces with a slightly different name in Pencil.
 
-```fortran
-if (lbx_ext_global) call farray_register_global("global_bx_ext",iglobal_bx_ext)   ! magnetic.f90:1644
-...
-if (iglobal_bx_ext/=0) p%bb(:,1)=p%bb(:,1)+B_ext(2)*f(l1:l2,m,n,iglobal_bx_ext)   ! magnetic.f90:4385
+The GPU build has two separate stages, both of which complete before the simulation ever starts:
+
+```text
+                          transpiler        DSL compiler
+build:  Pencil Fortran code ------> Pencil DSL ------> compiled GPU kernels
+                                                  ^
+                                              fieldecs.h
 ```
 
-The generated DSL had dropped the guard and dereferenced the field unconditionally, so the DSL compiler was right to complain: on a default setup that field genuinely does not exist.
+The fix for the time being is to use a Pencil checkout from after 2026-06-18 (`6095341`).
 
-The reason was simply that I had the wrong Astaroth. Both [`<pencil-dir>/doc/quick-guide/quick_start.tex`](https://github.com/pencil-code/pencil-code/blob/master/doc/quick-guide/quick_start.tex) and [`<pencil-dir>/samples/gputest/README`](https://github.com/pencil-code/pencil-code/blob/master/samples/gputest/README) say to check out the `develop` branch, and the Pencil `master` branch does not pin `develop`. Rather than trust any branch name, including the one I would write here, it is better to ask the repository what it pins:
+### Issue 2: `--remote` fetches the tip, not the pinned commit
+
+Both [`<pencil-dir>/doc/quick-guide/quick_start.tex`](https://github.com/pencil-code/pencil-code/blob/master/doc/quick-guide/quick_start.tex) and [`<pencil-dir>/samples/gputest/README`](https://github.com/pencil-code/pencil-code/blob/master/samples/gputest/README) say to check out the `develop` branch, and the Pencil `master` branch does not pin `develop`. Rather than trust any branch name, including the one I would write here, it is better to ask the repository what it pins:
 
 ```bash
 git config --file .gitmodules --get submodule.src/astaroth/submodule.branch
 git ls-tree HEAD src/astaroth/submodule
 ```
 
-The first prints the branch Pencil expects, which in August 2026 was `pencil-a`. The second prints the exact commit Pencil records, which is the one its Fortran code was built against.
-
-> **Note:** this is wrong in the documentation itself, not just missing from it. Both [`<pencil-dir>/doc/quick-guide/quick_start.tex`](https://github.com/pencil-code/pencil-code/blob/master/doc/quick-guide/quick_start.tex) and [`<pencil-dir>/samples/gputest/README`](https://github.com/pencil-code/pencil-code/blob/master/samples/gputest/README) say `git checkout develop`. Revisit this note once upstream corrects it.
-
-#### Issue 1.2: `--remote` fetches the tip, not the pinned commit
-
-Taking the recorded commit, and recursing because Astaroth has a nested submodule of its own that a shallow update leaves empty, was enough to make the DSL errors disappear:
+The first prints the branch Pencil expects, which in August 2026 was `pencil-a`. The second prints the exact commit Pencil records, which is the one its Fortran code was built against. Taking the recorded commit, and recursing because Astaroth has a nested submodule of its own that a shallow update leaves empty, was enough to fix this:
 
 ```bash
 git submodule update --init --recursive
@@ -229,9 +224,9 @@ git submodule update --init --recursive
 
 The documentation prescribes `--remote` here, and following it is what broke my first build on the correct branch. `--remote` takes the tip of the tracked branch, which can be days ahead of what Pencil links against. On the day I tried it the Astaroth tip carried a commit whose message was literally "kernels lib not used anymore", while the Pencil `Makefile.src` still had `-lkernels` on its link line.
 
-> **Note:** this is also wrong in the documentation itself. Both [`<pencil-dir>/doc/quick-guide/quick_start.tex`](https://github.com/pencil-code/pencil-code/blob/master/doc/quick-guide/quick_start.tex) and [`<pencil-dir>/samples/gputest/README`](https://github.com/pencil-code/pencil-code/blob/master/samples/gputest/README) use `git submodule update --init --remote`. Revisit this note once upstream corrects it.
+> **Note:** this is wrong in the documentation itself, not just missing from it. Both [`<pencil-dir>/doc/quick-guide/quick_start.tex`](https://github.com/pencil-code/pencil-code/blob/master/doc/quick-guide/quick_start.tex) and [`<pencil-dir>/samples/gputest/README`](https://github.com/pencil-code/pencil-code/blob/master/samples/gputest/README) say `git checkout develop` and `git submodule update --init --remote`. Revisit this note once upstream corrects it.
 
-### Issue 2: CMake picks a C compiler that cannot compile
+### Issue 3: CMake picks a C compiler that cannot compile
 
 On the cluster, the Astaroth build failed at the very first step, the CMake check that the C compiler works:
 
@@ -265,7 +260,7 @@ What worked was to stop letting CMake guess, by naming the compilers in both `cm
 cmake -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ ...
 ```
 
-### Issue 3: CUDA architectures the toolkit no longer accepts
+### Issue 4: CUDA architectures the toolkit no longer accepts
 
 [`<pencil-dir>/src/astaroth/CMakeLists.txt`](https://github.com/pencil-code/pencil-code/blob/master/src/astaroth/CMakeLists.txt) hardcodes the target GPU architectures:
 
@@ -279,7 +274,7 @@ On the cluster, running CUDA 12, the same line compiled untouched, and an A100 a
 
 [`<astaroth-dir>/CMakeLists.txt`](https://bitbucket.org/jpekkila/astaroth/src/8bc131850727a27ef0b4512edeb7fa46082238b2/CMakeLists.txt) is more modern here, choosing `native` or `all-major` rather than a fixed list, and it logged `all-major` on the cluster. It is the Pencil-side wrapper that is stale, and both are built.
 
-### Issue 4: Missing MPI C++ bindings
+### Issue 5: Missing MPI C++ bindings
 
 Once the Astaroth library built, the Fortran link failed:
 
@@ -302,7 +297,7 @@ so the Astaroth interface library picks up `MPI::` symbols, and the Pencil link 
 
 I tested this rather than assuming it, by building the same sample twice on the cluster, once with the definition and once without. Without it the link failed exactly as above; with it the build completed. The same failure appeared on both machines, across OpenMPI 4.1.2 and 4.1.7, so this is one to expect rather than a local quirk.
 
-### Issue 5: A segmentation fault after GPU initialisation
+### Issue 6: A segmentation fault after GPU initialisation
 
 On the workstation the build finally succeeded, and the run died on the first timestep, immediately after Astaroth reported itself ready:
 
@@ -355,6 +350,7 @@ It also only applies where MPI lacks CUDA support. On the cluster, whose OpenMPI
 None of the five problems above required understanding the numerics. They were all in the plumbing, and most could be fixed at the source:
 
 - **Name the branch the code actually pins.** [`<pencil-dir>/doc/quick-guide/quick_start.tex`](https://github.com/pencil-code/pencil-code/blob/master/doc/quick-guide/quick_start.tex) and [`<pencil-dir>/samples/gputest/README`](https://github.com/pencil-code/pencil-code/blob/master/samples/gputest/README) both say `develop`, and `master` pins something else. Since the pin has moved before, the documentation would age better by telling users to query [`.gitmodules`](https://github.com/pencil-code/pencil-code/blob/master/.gitmodules) than by naming any branch.
+- **Fix the `F_GLOBAL_BX_EXT` naming mismatch at its source, not with an alias.** `F_GLOBAL_BX_EXT` (and likely other conditionally-registered global fields) is referenced by the transpiler under one name but declared by Astaroth under a different one (`F_GLOBAL_EXT_BX`). The commit Pencil currently pins papers over this with a `#define` alias, rather than fixing the naming mismatch at its source, so other quantities with the same conditional-registration pattern could still hit the same class of error.
 - **Drop `--remote` from the documented submodule command.** It selects the branch tip over the commit Pencil records, which is how a user ends up linking against an Astaroth that has removed a library Pencil still asks for.
 - **Uncomment `-DOMPI_SKIP_MPICXX`.** The line and its explanatory comment are already in [`<pencil-dir>/src/astaroth/CMakeLists.txt`](https://github.com/pencil-code/pencil-code/blob/master/src/astaroth/CMakeLists.txt). Every OpenMPI build I tried needed it.
 - **Pass compilers to CMake explicitly.** Clearing `CC` to empty and letting CMake guess works on a workstation and fails on a cluster. Since [`<pencil-dir>/src/astaroth/Makefile`](https://github.com/pencil-code/pencil-code/blob/master/src/astaroth/Makefile) already decides that `mpicc` is the wrong answer, it may as well say what the right one is.
