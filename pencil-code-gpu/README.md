@@ -215,7 +215,8 @@ build:  Pencil Fortran code ------> Pencil DSL ------> compiled GPU kernels
 
 Commit `6095341` (2026-06-18) later patched this; however, rather than correcting the declaration to the same name that the transpiler already produces, an alias was introduced: `#define F_GLOBAL_BX_EXT F_GLOBAL_EXT_BX` (in the same file). While this corrects the issue, in my opinion, this is the wrong solution and needs to be fixed properly. I say this because the transpiler already produces and references `F_GLOBAL_BX_EXT` consistently, so this indirection only introduces (a lot of) confusion. It turns out, though, that this is not an isolated issue: `fieldecs.h` holds 43 aliases of this exact same flavour, each to connect a variable name that the transpiler produces with a slightly different name in Pencil.
 
-For the time being the fix is to use a version of Pencil from after 2026-06-18 (`6095341`).
+- [ ] Recommendation: for now, use a version of Pencil from after 2026-06-18 (`6095341`).
+- [ ] Recommendation: fix the declaration in `fieldecs.h` to match the name the transpiler already produces, rather than aliasing around it.
 
 ### Issue 2: `--remote` fetches the latest commit, not the pinned commit
 
@@ -233,7 +234,7 @@ The fix is to check out the exact commit Pencil records instead of the tip of th
 git submodule update --init --recursive
 ```
 
-I recommend that the documentation under [`<pencil-dir>/doc/quick-guide/quick_start.tex`](https://github.com/pencil-code/pencil-code/blob/master/doc/quick-guide/quick_start.tex) and [`<pencil-dir>/samples/gputest/README`](https://github.com/pencil-code/pencil-code/blob/master/samples/gputest/README) be updated to use this command instead.
+- [ ] Recommendation: update the documentation under [`<pencil-dir>/doc/quick-guide/quick_start.tex`](https://github.com/pencil-code/pencil-code/blob/master/doc/quick-guide/quick_start.tex) and [`<pencil-dir>/samples/gputest/README`](https://github.com/pencil-code/pencil-code/blob/master/samples/gputest/README) to use `git submodule update --init --recursive` instead of `--remote`.
 
 ### Issue 3: CMake picks a C compiler that cannot compile
 
@@ -269,6 +270,8 @@ What worked was to stop letting CMake guess, by naming the compilers in both `cm
 cmake -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ ...
 ```
 
+- [ ] Recommendation: name the compilers explicitly in the `cmake` invocations in [`<pencil-dir>/src/astaroth/Makefile`](https://github.com/pencil-code/pencil-code/blob/master/src/astaroth/Makefile), rather than clearing `CC` and leaving CMake to guess.
+
 ### Issue 4: CUDA architectures the toolkit no longer accepts
 
 [`<pencil-dir>/src/astaroth/CMakeLists.txt`](https://github.com/pencil-code/pencil-code/blob/master/src/astaroth/CMakeLists.txt) hardcodes the target GPU architectures:
@@ -282,6 +285,8 @@ On the workstation, running CUDA 13, this cannot compile at all, and not because
 On the cluster, running CUDA 12, the same line compiled untouched, and an A100 at 8.0 is in the list already. So this is a toolkit-version problem rather than a Pencil-wide one, and it will become universal as sites move to CUDA 13.
 
 [`<astaroth-dir>/CMakeLists.txt`](https://bitbucket.org/jpekkila/astaroth/src/8bc131850727a27ef0b4512edeb7fa46082238b2/CMakeLists.txt) is more modern here, choosing `native` or `all-major` rather than a fixed list, and it logged `all-major` on the cluster. It is the Pencil-side wrapper that is stale, and both are built.
+
+- [ ] Recommendation: let the Pencil-side [`<pencil-dir>/src/astaroth/CMakeLists.txt`](https://github.com/pencil-code/pencil-code/blob/master/src/astaroth/CMakeLists.txt) follow the lead of the submodule on CUDA architectures, choosing `native` or `all-major` instead of a hardcoded list.
 
 ### Issue 5: Missing MPI C++ bindings
 
@@ -305,6 +310,8 @@ OpenMPI still ships the deprecated C++ bindings in `mpi.h`, behind a guard that 
 so the Astaroth interface library picks up `MPI::` symbols, and the Pencil link line never adds `-lmpi_cxx` to resolve them. The fix is already in [`<pencil-dir>/src/astaroth/CMakeLists.txt`](https://github.com/pencil-code/pencil-code/blob/master/src/astaroth/CMakeLists.txt), sitting inside a commented-out line whose own comment explains it, that `-DOMPI_SKIP_MPICXX` forces OpenMPI to use the C interface. Restoring that definition was enough.
 
 I tested this rather than assuming it, by building the same sample twice on the cluster, once with the definition and once without. Without it the link failed exactly as above; with it the build completed. The same failure appeared on both machines, across OpenMPI 4.1.2 and 4.1.7, so this is one to expect rather than a local quirk.
+
+- [ ] Recommendation: uncomment `-DOMPI_SKIP_MPICXX` in [`<pencil-dir>/src/astaroth/CMakeLists.txt`](https://github.com/pencil-code/pencil-code/blob/master/src/astaroth/CMakeLists.txt) by default; every OpenMPI build tested needed it.
 
 ### Issue 6: A segmentation fault after GPU initialisation
 
@@ -354,14 +361,4 @@ This one cost me the longest, because the flag I had been told to set was visibl
 
 It also only applies where MPI lacks CUDA support. On the cluster, whose OpenMPI reports `mpi_built_with_cuda_support:value:true`, I left the macro at its default and the run completed normally. I had taken this for something every site needs until that run, which is a good illustration of how easily a workaround becomes folklore.
 
-## What should be fixed upstream
-
-None of the five problems above required understanding the numerics. They were all in the plumbing, and most could be fixed at the source:
-
-- **Name the branch the code actually pins.** [`<pencil-dir>/doc/quick-guide/quick_start.tex`](https://github.com/pencil-code/pencil-code/blob/master/doc/quick-guide/quick_start.tex) and [`<pencil-dir>/samples/gputest/README`](https://github.com/pencil-code/pencil-code/blob/master/samples/gputest/README) both say `develop`, and `master` pins something else. Since the pin has moved before, the documentation would age better by telling users to query [`.gitmodules`](https://github.com/pencil-code/pencil-code/blob/master/.gitmodules) than by naming any branch.
-- **Fix the `F_GLOBAL_BX_EXT` naming mismatch at its source, not with an alias.** `F_GLOBAL_BX_EXT` (and likely other conditionally-registered global fields) is referenced by the transpiler under one name but declared by Astaroth under a different one (`F_GLOBAL_EXT_BX`). The commit Pencil currently pins papers over this with a `#define` alias, rather than fixing the naming mismatch at its source, so other quantities with the same conditional-registration pattern could still hit the same class of error.
-- **Drop `--remote` from the documented submodule command.** It selects the branch tip over the commit Pencil records, which is how a user ends up linking against an Astaroth that has removed a library Pencil still asks for.
-- **Uncomment `-DOMPI_SKIP_MPICXX`.** The line and its explanatory comment are already in [`<pencil-dir>/src/astaroth/CMakeLists.txt`](https://github.com/pencil-code/pencil-code/blob/master/src/astaroth/CMakeLists.txt). Every OpenMPI build I tried needed it.
-- **Pass compilers to CMake explicitly.** Clearing `CC` to empty and letting CMake guess works on a workstation and fails on a cluster. Since [`<pencil-dir>/src/astaroth/Makefile`](https://github.com/pencil-code/pencil-code/blob/master/src/astaroth/Makefile) already decides that `mpicc` is the wrong answer, it may as well say what the right one is.
-- **Let the Pencil-side [`<pencil-dir>/src/astaroth/CMakeLists.txt`](https://github.com/pencil-code/pencil-code/blob/master/src/astaroth/CMakeLists.txt) follow the lead of the submodule** on CUDA architectures. [`<astaroth-dir>/CMakeLists.txt`](https://bitbucket.org/jpekkila/astaroth/src/8bc131850727a27ef0b4512edeb7fa46082238b2/CMakeLists.txt) already chooses `native` or `all-major`; the hardcoded `60;61;70;80` in the wrapper is what breaks under CUDA 13.
-- **Make `lcuda_aware_mpi` do something, or remove it.** A namelist flag that is parsed, echoed into `param2.nml`, and has no effect on the behaviour it names is worse than no flag at all, because it looks like the fix has been applied.
+- [ ] Recommendation: make `lcuda_aware_mpi` actually control the behaviour it names, or remove it; right now it is parsed and echoed into `param2.nml` but has no effect.
