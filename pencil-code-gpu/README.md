@@ -20,11 +20,11 @@ I have now successfully built Pencil for GPU on multiple machines, and tested bo
 
 > **Note:** I have only tested on NVIDIA GPUs, so I cannot confirm if there are any issues specific to AMD GPUs.
 
-## What building looks like
+## Build steps
 
 In Pencil, compiling and configuring a simulation are done in the same step. All the relevant context (e.g., grid resolution and decomposition, and which physics modules are enabled) is configured inside a few files stored in the run directory. Pencil then compiles the code into executables that are tied to that specific setup. This setup workflow is relatively similar between the CPU and GPU, with the GPU requiring some extra steps. I document the CPU first, then highlight what extra steps the GPU needs.
 
-The table below outlines the software stack that CPU and GPU builds rely on.
+The table below outlines the software stack that both CPU and GPU builds depend on.
 
 | Dependency | Needed for CPU runs? | Needed for GPU runs? | Reason |
 |---|---|---|---|
@@ -194,7 +194,7 @@ The first GPU run in a work directory spends several minutes before the simulati
 
 Astaroth outputs its build logs to `<run-dir>/src/astaroth/ac_build.log`, rather than the Pencil output stream. A build failure in Astaroth will therefore only show up in the Pencil log as a generic, uninformative `make` error, with the useful error message output to `ac_build.log`. Five of the six issues below are build failures; the last is a runtime crash.
 
-### Issue 1: Pencil declares the wrong name
+### Issue 1: Pencil declares the wrong variable name
 
 **Status:** Resolved; fixed upstream in commit `6095341` (2026-06-18).
 
@@ -279,7 +279,7 @@ lines 144, 181: cmake -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ ...
 
 - [ ] Recommendation: name the compilers explicitly in the calls to `cmake` in [`<pencil-dir>/src/astaroth/Makefile`](https://github.com/pencil-code/pencil-code/blob/master/src/astaroth/Makefile#L144) (lines 144 and 181), rather than clearing the `CC` environment variable and leaving CMake to guess.
 
-### Issue 4: hardcoded CUDA architecture list goes stale
+### Issue 4: static CUDA architecture list is stale
 
 **Status:** Unresolved; prevents `CMAKE_BUILD_TYPE=Release` (the default configuration) builds from compiling on CUDA 13+.
 
@@ -327,7 +327,7 @@ Two solutions exist: (i) restoring the commented-out CMakeLists.txt lines, so th
 
 - [ ] Recommendation: uncomment lines 25-28 in [`<pencil-dir>/src/astaroth/CMakeLists.txt`](https://github.com/pencil-code/pencil-code/blob/master/src/astaroth/CMakeLists.txt#L25-L28).
 
-### Issue 6: `lcuda_aware_mpi` is parsed but not wired to GPU behaviour
+### Issue 6: `lcuda_aware_mpi` exists but does nothing
 
 **Status:** Unresolved; crashes wherever CUDA-aware MPI is unavailable at the MPI library level.
 
