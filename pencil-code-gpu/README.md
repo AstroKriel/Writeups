@@ -1,7 +1,7 @@
 ---
 title: Building the Pencil Code for GPU jobs
 date_created: 2026-08-18
-date_updated: 2026-08-20
+date_updated: 2026-09-22
 draft: true
 ---
 
