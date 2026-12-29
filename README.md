@@ -1,32 +1,10 @@
 # Writeups
 
-Short, self-contained writeups.
+Short, self-contained articles on problems I have worked through.
 
 ---
 
-## Writeups
+## Articles
 
-None published yet.
-
----
-
-## Layout
-
-One folder per writeup topic. Each folder holds the writeup alongside the assets it references, so a writeup stays portable:
-
-```text
-<topic>/
-├── README.md  # the writeup
-└── figures/   # images referenced by README.md
-```
-
-Every `README.md` opens with the frontmatter:
-
-```yaml
----
-title: <title>
-date_created: <YYYY-MM-DD>
-date_updated: <YYYY-MM-DD>
-draft: <bool>
----
-```
+- [Hunting down sources of bitwise asymmetry](numerical-symmetry/README.md)
+- [Building the Pencil Code for GPU jobs](pencil-code-gpu/README.md)

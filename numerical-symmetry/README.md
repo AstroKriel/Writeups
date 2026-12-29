@@ -2,7 +2,6 @@
 title: Hunting down sources of bitwise asymmetry
 date_created: 2026-08-10
 date_updated: 2026-08-14
-draft: false
 ---
 
 While extending the hydrodynamic solver in the simulation code [Quokka](https://github.com/quokka-astro/quokka) to magnetohydrodynamics (MHD), I found that a validation test with point-reflection symmetry did not evolve symmetrically. This was not because the solver I had implemented was inaccurate, but instead because some expressions in it were asymmetrically seeding differences in the last bit of floating-point numbers. Now, bit-level symmetry was never a requirement for any of the astrophysical systems that Quokka studies, but I was nevertheless keen to track these sources down. This article is an account of how I did so, and what diagnostic tools and workflows made this tractable.
