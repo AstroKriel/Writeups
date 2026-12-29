@@ -8,4 +8,4 @@ dependencies = [
 ]
 
 [tool.uv.sources]
-jormi = { git = "https://github.com/AstroKriel/PythonHelpers.git" }
+jormi = { git = "https://github.com/AstroKriel/PythonHelpers.git", rev = "a8b73de07b0d201f2bd8180fa47c83125c4e7f90" }
