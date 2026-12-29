@@ -1,10 +1,12 @@
 ---
 title: Building the Pencil Code for GPU jobs
 date_created: 2026-08-18
-date_updated: 2026-09-22
+date_updated: 2026-12-29
 ---
 
 While the [Pencil Code](https://github.com/pencil-code/pencil-code) can run simulations on GPUs, setting it up to use them is not straightforward. I hit a number of hurdles, of which some were purely Halloween decoration, but others needed me to manually change parts of the build scripts. Most of these issues trace back to the GPU build being a multipart process that spans both Pencil and [Astaroth](https://bitbucket.org/jpekkila/astaroth), and to documentation that has grown out of date. This article therefore documents my experience compiling Pencil for GPUs, and what I suggest should be fixed upstream.
+
+> **Update:** since I wrote this article, [ToxPuro](https://github.com/ToxPuro) has worked through these issues upstream. Issues 1, 4, 5, and 6 are fixed in versions of Pencil from after 2026-09-16, issue 2 is handled in a different way, and issue 3 is left to the build configuration of each machine. The status of each issue says what changed; the rest of the article describes the code as I found it in August 2026.
 
 I have now successfully built Pencil for GPU on multiple machines, and tested both single-GPU and multi-GPU jobs. For completeness, here is the hardware I tested on:
 
@@ -195,7 +197,7 @@ Astaroth outputs its build logs to `<run-dir>/src/astaroth/ac_build.log`, rather
 
 ### Issue 1: Pencil declares the wrong variable name
 
-**Status:** Resolved; fixed upstream in commit `6095341` (2026-06-18).
+**Status:** Resolved; first patched in commit `6095341` (2026-06-18), then the aliases were removed in commit [`0d6db40`](https://github.com/pencil-code/pencil-code/commit/0d6db4044a11f913a39c285444db52faffc61e99) (2026-09-16).
 
 My first GPU build that had used Pencil checked out at commit `a487de49` (2026-05-18, notably before 2026-06-18), had failed inside the Astaroth DSL compiler with the following error message:
 
@@ -218,11 +220,11 @@ Commit `6095341` (2026-06-18) later patched this; however, rather than correctin
 
 For the time being the fix is to use a version of Pencil from after 2026-06-18 (`6095341`).
 
-- [ ] Recommendation: fix the declarations in `fieldecs.h` to match the name the transpiler already produces, rather than aliasing around it.
+- [x] Recommendation: fix the declarations in `fieldecs.h` to match the name the transpiler already produces, rather than aliasing around it.
 
 ### Issue 2: `--remote` fetches the latest commit, not the pinned commit
 
-**Status:** Unresolved; depends on what has changed upstream on Astaroth.
+**Status:** Handled differently; `--remote` now follows the Astaroth branch `pencil-a`, which is only updated once it is known to work with Pencil.
 
 As it stands, the documentation recommends adding Astaroth as a submodule in quite a fragile way. Specifically, both [`<pencil-dir>/doc/quick-guide/quick_start.tex`](https://github.com/pencil-code/pencil-code/blob/8cd03fc70b4b6c1b7328453f43dd4576badb814c/doc/quick-guide/quick_start.tex#L476) (line 476) and [`<pencil-dir>/samples/gputest/README`](https://github.com/pencil-code/pencil-code/blob/8cd03fc70b4b6c1b7328453f43dd4576badb814c/samples/gputest/README#L18) (line 18) recommend:
 
@@ -242,7 +244,7 @@ git submodule update --init --recursive
 
 ### Issue 3: CMake picks a C compiler that cannot compile
 
-**Status:** Unresolved; reproduces on clusters where `cc` is tied to a fixed system compiler independent of loaded modules (confirmed on a PBS cluster), not on a machine where `cc` is a symlink to gcc.
+**Status:** Not changed upstream; the advice is to set the C compiler in the Pencil configuration file of the host machine.
 
 After fixing the previous issues, the Astaroth build failed at its very first step (CMake trying to compile a test program with the C compiler) with the following error message:
 
@@ -280,7 +282,7 @@ lines 144, 181: cmake -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ ...
 
 ### Issue 4: static CUDA architecture list is stale
 
-**Status:** Unresolved; prevents `CMAKE_BUILD_TYPE=Release` (the default configuration) builds from compiling on CUDA 13+.
+**Status:** Resolved; fixed upstream in commit [`5ca23c3`](https://github.com/pencil-code/pencil-code/commit/5ca23c396ba0137508a356e8f9dd08304bbedd82) (2026-09-16).
 
 [`<pencil-dir>/src/astaroth/CMakeLists.txt`](https://github.com/pencil-code/pencil-code/blob/8cd03fc70b4b6c1b7328453f43dd4576badb814c/src/astaroth/CMakeLists.txt#L65) hardcodes a fixed list of GPU architectures to compile for, one entry per compute capability:
 
@@ -290,11 +292,11 @@ line 65: set(CMAKE_CUDA_ARCHITECTURES "60;61;70;80")
 
 This list is stale in two compounding ways: (i) it does not include newer architectures, like the compute capability of the two cards I tested on (`8.6` and `8.9`), and (ii) with CUDA 13+, three of the entries (`6.0`, `6.1`, `7.0`) are no longer valid targets. A consequence of the second part of the problem is that `CMAKE_CUDA_ARCHITECTURES` compiles every listed target together in one `nvcc` call, where even a single unsupported entry stops the whole build (here there are three).
 
-- [ ] Recommendation: let the Pencil-side [`<pencil-dir>/src/astaroth/CMakeLists.txt`](https://github.com/pencil-code/pencil-code/blob/8cd03fc70b4b6c1b7328453f43dd4576badb814c/src/astaroth/CMakeLists.txt#L65) (line 65) follow the lead of [`<astaroth-dir>/CMakeLists.txt`](https://bitbucket.org/jpekkila/astaroth/src/8bc131850727a27ef0b4512edeb7fa46082238b2/CMakeLists.txt#lines-146:148) (lines 146-148) which avoids this problem entirely by choosing `native` or `all-major` rather than naming a fixed list of supported compute capabilities.
+- [x] Recommendation: let the Pencil-side [`<pencil-dir>/src/astaroth/CMakeLists.txt`](https://github.com/pencil-code/pencil-code/blob/8cd03fc70b4b6c1b7328453f43dd4576badb814c/src/astaroth/CMakeLists.txt#L65) (line 65) follow the lead of [`<astaroth-dir>/CMakeLists.txt`](https://bitbucket.org/jpekkila/astaroth/src/8bc131850727a27ef0b4512edeb7fa46082238b2/CMakeLists.txt#lines-146:148) (lines 146-148) which avoids this problem entirely by choosing `native` or `all-major` rather than naming a fixed list of supported compute capabilities.
 
 ### Issue 5: Missing MPI C++ bindings
 
-**Status:** Unresolved; affects every system tested.
+**Status:** Resolved; fixed upstream in commit [`d1118c6`](https://github.com/pencil-code/pencil-code/commit/d1118c636d625fe613e754ea7f310508a009515d) (2026-09-02).
 
 Astaroth exposes an interface library that inherits deprecated C++ bindings in `mpi.h` that OpenMPI still ships, behind a guard that is on by default:
 
@@ -324,11 +326,11 @@ libastaroth_dbl.so: undefined reference to `MPI::Comm::Comm()'
 
 Two solutions exist: (i) restoring the commented-out CMakeLists.txt lines, so the build uses the C interface, or (ii) linking with `-lmpi_cxx`, so the C++ symbols resolve instead. I opted for the first solution.
 
-- [ ] Recommendation: uncomment lines 25-28 in [`<pencil-dir>/src/astaroth/CMakeLists.txt`](https://github.com/pencil-code/pencil-code/blob/8cd03fc70b4b6c1b7328453f43dd4576badb814c/src/astaroth/CMakeLists.txt#L25-L28).
+- [x] Recommendation: uncomment lines 25-28 in [`<pencil-dir>/src/astaroth/CMakeLists.txt`](https://github.com/pencil-code/pencil-code/blob/8cd03fc70b4b6c1b7328453f43dd4576badb814c/src/astaroth/CMakeLists.txt#L25-L28).
 
 ### Issue 6: `lcuda_aware_mpi` exists but does nothing
 
-**Status:** Unresolved; crashes wherever CUDA-aware MPI is unavailable at the MPI library level.
+**Status:** Resolved; the flag was removed upstream in commit [`80583e5`](https://github.com/pencil-code/pencil-code/commit/80583e545cda0cbf3b21ba577fbc855b6e5cc27b) (2026-09-16).
 
 On a machine where the underlying MPI library is not CUDA-aware, I was able to build and run a simulation, but once the run made it past GPU initialisation, it segfaulted during the first inter-GPU halo exchange over MPI:
 
@@ -360,7 +362,7 @@ line 125: CUDA_AWARE_MPI ?= ON
 
 Therefore `lcuda_aware_mpi` is dead code that looks like a potential fix, but it proves to be a red herring.
 
-- [ ] Recommendation: remove the dead `lcuda_aware_mpi` flag from [`<pencil-dir>/src/gpu_astaroth.f90`](https://github.com/pencil-code/pencil-code/blob/8cd03fc70b4b6c1b7328453f43dd4576badb814c/src/gpu_astaroth.f90#L92) (line 92). Pencil itself deliberately moved away from it: commits [`58e30651`](https://github.com/pencil-code/pencil-code/commit/58e30651986a041f7d7cce9174793e4289154baf) and [`47380e2a`](https://github.com/pencil-code/pencil-code/commit/47380e2a3e523c26e3293bb36aae1c9e5df1ba2b), both from 2026-05-19, switched the code and docs to the compile-time `CUDA_AWARE_MPI` macro instead; the namelist flag was simply never deleted.
+- [x] Recommendation: remove the dead `lcuda_aware_mpi` flag from [`<pencil-dir>/src/gpu_astaroth.f90`](https://github.com/pencil-code/pencil-code/blob/8cd03fc70b4b6c1b7328453f43dd4576badb814c/src/gpu_astaroth.f90#L92) (line 92). Pencil itself deliberately moved away from it: commits [`58e30651`](https://github.com/pencil-code/pencil-code/commit/58e30651986a041f7d7cce9174793e4289154baf) and [`47380e2a`](https://github.com/pencil-code/pencil-code/commit/47380e2a3e523c26e3293bb36aae1c9e5df1ba2b), both from 2026-05-19, switched the code and docs to the compile-time `CUDA_AWARE_MPI` macro instead; the namelist flag was simply never deleted.
 
 While rebuilding or reinstalling MPI with CUDA support would fix the root issue, sometimes it is not an immediately available option, so here I will briefly document a workaround that avoids reinstalling MPI.
 
